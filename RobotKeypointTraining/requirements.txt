@@ -1,0 +1,8 @@
+# Core training stack (PyTorch is installed separately with CUDA — see README).
+numpy
+pillow
+opencv-python
+tqdm
+matplotlib
+onnx
+onnxruntime

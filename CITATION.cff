@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this artifact, please cite it as below."
+title: "Reprojection-Based Hinge Estimation with 3D Gaussian Splatting Self-Supervision for Markerless Tracking of a Haptic Robotic Trainer"
+abstract: >-
+  Research artifact for reprojection-based hinge estimation with 3D Gaussian
+  Splatting self-supervision, enabling markerless, on-device tracking of a
+  haptic robotic trainer in Mixed Reality on Meta Quest 3. Couples a
+  lightweight multi-task CNN keypoint and hinge-angle estimator with on-device
+  3D Gaussian Splatting rendering for neurological examination task training.
+type: software
+authors:
+  - name: "Anonymous (author metadata withheld pending review)"
+license: MIT
+repository-code: "TODO: add the repository URL once published"
+keywords:
+  - mixed reality
+  - markerless tracking
+  - reprojection-based pose estimation
+  - hinge angle estimation
+  - haptic robotic trainer
+  - keypoint estimation
+  - 3D Gaussian Splatting
+  - Meta Quest 3
+  - domain adaptation
+  - medical simulation

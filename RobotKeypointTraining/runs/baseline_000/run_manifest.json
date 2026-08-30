@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "run_id": "baseline_000",
+  "mode": "baseline",
+  "status": "NEEDS_CHECKPOINT_CONFIRMATION",
+  "parent": null,
+  "hypothesis": "Establish the frozen-holdout baseline before iteration.",
+  "expected_change": "No change; measurement only.",
+  "dataset_ids": ["synthetic-v001", "real-v001"],
+  "evaluation_protocol": "gate-v001",
+  "legacy_checkpoint_root": "checkpoints/",
+  "legacy_checkpoint_status": "missing_at_structure_validation"
+}

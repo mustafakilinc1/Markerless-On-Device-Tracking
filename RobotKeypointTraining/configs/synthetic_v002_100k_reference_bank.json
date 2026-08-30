@@ -1,0 +1,51 @@
+{
+  "schema": "synthetic_reference_generation@1",
+  "state": "ready_for_raw_generation",
+  "seed": 20260816,
+  "requested_frames": 100000,
+  "raw_output": "D:\\Unity\\RobotKeypointTraining\\datasets\\synthetic\\synthetic-v002-100k-raw",
+  "calibrated_output": "D:\\Unity\\RobotKeypointTraining\\datasets\\synthetic\\synthetic-v002-100k-calibrated",
+  "real_root": "D:\\Unity\\RobotKeypointTraining\\datasets\\real\\v002",
+  "real_pose_index": "D:\\Unity\\RobotKeypointTraining\\datasets\\real\\v002\\reference_bank\\pose_index.npz",
+  "background_folder": "D:\\Unity\\RobotKeypointTraining\\datasets\\synthetic\\synthetic-v001\\backgrounds",
+  "sampling": {
+    "empirical_reference_probability": 1.0,
+    "azimuth_delta_degrees": [-2.72171, 2.72171],
+    "elevation_delta_degrees": [-10.12524, 10.12524],
+    "distance_scale": [0.8, 1.2],
+    "distance_clamp_meters": [0.35211188, 0.52816784],
+    "hinge_degrees": [-103.21194, -68.80796],
+    "hinge_distribution": "empirical_reference",
+    "lighting_brightness": [0.808, 1.212],
+    "gamma": [1.0, 1.0],
+    "background_probability": 1.0
+  },
+  "nearest_reference": {
+    "neighbors": 6,
+    "maximum_view_angle_degrees_for_direct_transfer": 12.0,
+    "maximum_distance_ratio_for_direct_transfer": 1.2,
+    "maximum_hinge_delta_degrees_for_direct_transfer": 7.5,
+    "outside_threshold_policy": "canonical_keypoint_warp_or_resample",
+    "blend": "inverse_squared_normalized_pose_distance"
+  },
+  "rendering": {
+    "render_resolution": [1280, 960],
+    "crop_resolution": [192, 192],
+    "quest_projection": true,
+    "arm_relative_crop": true,
+    "crop_padding": 2.0,
+    "foreground_masks": true,
+    "qa_overlays": false,
+    "blur_sigma": 0.39,
+    "normal_gamma": true
+  },
+  "postprocess": {
+    "color": "pose_conditioned_lab_quantile",
+    "lighting": "canonical_low_frequency_luminance_field",
+    "highlight": "real_local_matte_field_ceiling",
+    "alpha": "stem_or_pose_conditioned_smooth_matte",
+    "visual_sample_count": 1000,
+    "minimum_color_similarity_percent": 95.0,
+    "minimum_lighting_direction_similarity_percent": 95.0
+  }
+}

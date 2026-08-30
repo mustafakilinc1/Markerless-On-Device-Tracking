@@ -1,0 +1,13 @@
+{
+  "operation": "vertical_mirror",
+  "pixel_mapping": "x' = x; y' = image_height - 1 - y",
+  "images": 3230,
+  "labels": 3230,
+  "qa_images": 323,
+  "label_fields_updated": [
+    "keypoints[].y",
+    "crop_rect.y",
+    "intrinsics.fy",
+    "intrinsics.cy"
+  ]
+}

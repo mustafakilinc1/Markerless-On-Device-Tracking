@@ -1,0 +1,10 @@
+{
+  "source_weights": "fine_tuned.pth",
+  "source_weights_sha256": "021aa497a4b8264f",
+  "onnx_sha256": "0f3b78d06a5e7fd0",
+  "exported_at": "2026-08-25T17:49:47+00:00",
+  "num_keypoints": 3,
+  "predict_angle": false,
+  "fine_tune_real_samples": 2720,
+  "fine_tune_best_real_pck5": 0.4944852941176471
+}

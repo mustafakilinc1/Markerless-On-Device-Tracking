@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "dataset_id": "real-v003",
+  "kind": "real",
+  "version": "v003",
+  "status": "ready",
+  "images": 3230,
+  "labels": 3230,
+  "holdout_seed": 1337,
+  "notes": "Rebuilt from v002: labels re-derived from stored 3D geometry with corrected fy and no outstanding mirror. Run scripts/build_dataset_manifest.py to fill in hashes.",
+  "backgrounds": 0,
+  "qa": 41,
+  "total_files": 6501,
+  "total_bytes": 457715809,
+  "inventory_sha256": "6af7c9f372e1a0e599758df03efa2f26db4b7cccbaa030409c758ca4fba1faee",
+  "content_sha256": "16b4a64b18b0010d7cd32aeb798578b2783725b1f2442c01b5c30a32983af4a0",
+  "generated_at": "2026-08-26T12:38:04.472721+00:00"
+}

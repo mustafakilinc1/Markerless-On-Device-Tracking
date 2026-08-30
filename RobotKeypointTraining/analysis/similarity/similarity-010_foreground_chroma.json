@@ -1,0 +1,22 @@
+{
+  "schema": "paired-foreground-chroma@1",
+  "synthetic": "D:\\Unity\\RobotKeypointTraining\\datasets\\synthetic\\iterations\\similarity-010",
+  "real": "D:\\Unity\\RobotKeypointTraining\\datasets\\real\\v002",
+  "pair_count": 271,
+  "delta_a": {
+    "median": 0.10201334953308105,
+    "p10": -0.5988776683807373,
+    "p90": 1.110181212425232
+  },
+  "delta_b": {
+    "median": 0.6849708557128906,
+    "median_absolute": 3.1684513092041016,
+    "p10": -7.3703227043151855,
+    "p90": 10.774486541748047,
+    "warm_fraction_over_2": 0.36531365313653136
+  },
+  "chroma_delta_e": {
+    "median": 3.1997087506989828,
+    "p90": 12.149193449620585
+  }
+}

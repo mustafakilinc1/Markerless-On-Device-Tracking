@@ -1,0 +1,547 @@
+// SplatSilhouetteProjection.compute
+// 3DGS pose tracking on GPU with:
+//   • Kinematic-chain projection (Screw Theory — unified 7-DOF FK)
+//   • Signed Distance Field (SDF) sampling (smooth gradients everywhere)
+//   • Gauss-Newton Hessian + gradient accumulation
+//
+// Legacy kernels (GenerateSilhouetteMask, ComputeLossAndGradients,
+// BlurHorizontal, BlurVertical) are retained for backward compatibility.
+// New pipeline uses ComputeGaussNewtonStep which replaces
+// ComputeLossAndGradients + the old SGD perturbation loop.
+//
+// Architecture:
+//   1. CPU generates raw Sobel edge mask (GenerateSilhouetteMask)
+//   2. CPU dispatches JumpFloodSDF.compute → distance field
+//   3. CPU dispatches ComputeGaussNewtonStep(base group)
+//   4. CPU dispatches ComputeGaussNewtonStep(forearm group)
+//   5. CPU reads back 7×7 Hessian + 7 gradient → LM solver step
+
+#pragma kernel GenerateSilhouetteMask
+#pragma kernel ComputeLossAndGradients          // legacy (SGD)
+#pragma kernel ComputePhotometricLoss
+#pragma kernel BlurHorizontal
+#pragma kernel BlurVertical
+#pragma kernel ComputeGaussNewtonStep           // new (GN + FK + SDF)
+
+#include "Packages/org.nesnausk.gaussian-splatting/Shaders/GaussianSplatting.hlsl"
+
+// ════════════════════════════════════════════════════════════════
+// Shared uniforms
+// ════════════════════════════════════════════════════════════════
+
+float4 _Intrinsics;        // fx, fy, cx, cy  (scaled to mask resolution)
+float2 _ImgSize;           // maskResolution × maskResolution
+float3 _AnchorCenterCam;   // prior base position in camera space
+
+// ════════════════════════════════════════════════════════════════
+// Kernel 0: GenerateSilhouetteMask  (unchanged from original)
+// ════════════════════════════════════════════════════════════════
+
+Texture2D<float4> _CameraFrame;
+RWTexture2D<float> _SilhouetteMask;
+int _MaskMode;
+float4 _MaskParams;        // threshold, targetColor.rgb
+SamplerState sampler_LinearClamp;
+
+[numthreads(8, 8, 1)]
+void GenerateSilhouetteMask(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)_ImgSize.x || id.y >= (uint)_ImgSize.y) return;
+    float2 uv = (float2(id.xy) + 0.5) / _ImgSize;
+    float4 col = _CameraFrame.SampleLevel(sampler_LinearClamp, uv, 0);
+
+    float m = 0.0;
+    float luma = dot(col.rgb, float3(0.299, 0.587, 0.114));
+    if (_MaskMode == 0)
+        m = (luma > _MaskParams.x) ? 1.0 : 0.0;
+    else if (_MaskMode == 1)
+        m = (distance(col.rgb, _MaskParams.yzw) < _MaskParams.x) ? 1.0 : 0.0;
+    else if (_MaskMode == 2)
+    {
+        float3 t = 1.0 / float3(_ImgSize, 1.0);
+        float gx = 0, gy = 0;
+        for (int i = -1; i <= 1; i++)
+            for (int j = -1; j <= 1; j++)
+            {
+                float2 off = uv + float2(i, j) * t.xy;
+                float gray = dot(_CameraFrame.SampleLevel(sampler_LinearClamp, off, 0).rgb, float3(0.299, 0.587, 0.114));
+                float sx = (j > 0 ? 2 : (j < 0 ? -2 : 0));
+                float sy = (i > 0 ? 2 : (i < 0 ? -2 : 0));
+                gx += gray * sx;
+                gy += gray * sy;
+            }
+        m = (sqrt(gx * gx + gy * gy) > _MaskParams.x) ? 1.0 : 0.0;
+    }
+    else
+    {
+        float lo = _MaskParams.x - _MaskParams.y;
+        float hi = _MaskParams.x + _MaskParams.y;
+        m = (luma >= lo && luma <= hi) ? 1.0 : 0.0;
+    }
+    _SilhouetteMask[id.xy] = m;
+}
+
+// ════════════════════════════════════════════════════════════════
+// Kernel 1: ComputeLossAndGradients  (legacy SGD — kept as-is)
+// ════════════════════════════════════════════════════════════════
+
+Texture2D<float> _SilhouetteMaskInput;
+
+// Kernel 2 uniforms (photometric)
+Texture2D<float4> _RenderedSplatFrame;
+Texture2D<float> _OcclusionMask;
+uint _OcclusionMaskValid;
+float _PhotometricWeight;
+RWStructuredBuffer<uint> _PhotometricAccumulator;
+
+uint _SplatCount;
+uint _SplatStride;
+float4x4 _ModelToCamNominal;
+float4x4 _ModelToCamPerturbed[7];
+RWStructuredBuffer<uint> _Accumulator;
+
+#define GROUP_SIZE 256
+groupshared uint gs_localCount[8];
+groupshared uint gs_localLoss[8];
+
+float2 ProjectPoint(float3 lp, float4x4 m2c, float4 i, out bool v)
+{
+    v = false;
+    float4 cp = mul(m2c, float4(lp, 1.0));
+    v = cp.z > 0.001;
+    if (!v) return float2(-1, -1);
+    return float2(cp.x / cp.z * i.x + i.z, cp.y / cp.z * i.y + i.w);
+}
+
+void EvalPoseLegacy(uint slot, float3 lp, float4x4 m2c)
+{
+    float4 cp = mul(m2c, float4(lp, 1.0));
+    bool v = cp.z > 0.001;
+    if (!v) return;
+    if (distance(cp.xyz, _AnchorCenterCam) > 1.0) return;
+
+    float2 px = float2(cp.x / cp.z * _Intrinsics.x + _Intrinsics.z, cp.y / cp.z * _Intrinsics.y + _Intrinsics.w);
+    float loss = 1.0;
+    float2 uv = px / _ImgSize;
+    if (all(uv >= 0.0 && uv <= 1.0))
+    {
+        if (_OcclusionMaskValid)
+        {
+            float occluded = _OcclusionMask.SampleLevel(sampler_LinearClamp, uv, 0);
+            if (occluded > 0.5) return;
+        }
+        loss = 1.0 - _SilhouetteMaskInput.SampleLevel(sampler_LinearClamp, uv, 0);
+    }
+    uint val = (uint)(loss * loss * 100000.0);
+    InterlockedAdd(gs_localLoss[slot], val);
+    InterlockedAdd(gs_localCount[slot], 1u);
+}
+
+[numthreads(GROUP_SIZE, 1, 1)]
+void ComputeLossAndGradients(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+{
+    for (uint s = gtid.x; s < 8; s += GROUP_SIZE)
+    {
+        gs_localCount[s] = 0;
+        gs_localLoss[s] = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    uint sidx = gid.x * GROUP_SIZE + gtid.x;
+    if (sidx < _SplatCount && (sidx % _SplatStride) == 0)
+    {
+        float3 lp = LoadSplatPos(sidx);
+        EvalPoseLegacy(0, lp, _ModelToCamNominal);
+        EvalPoseLegacy(1, lp, _ModelToCamPerturbed[0]);
+        EvalPoseLegacy(2, lp, _ModelToCamPerturbed[1]);
+        EvalPoseLegacy(3, lp, _ModelToCamPerturbed[2]);
+        EvalPoseLegacy(4, lp, _ModelToCamPerturbed[3]);
+        EvalPoseLegacy(5, lp, _ModelToCamPerturbed[4]);
+        EvalPoseLegacy(6, lp, _ModelToCamPerturbed[5]);
+        EvalPoseLegacy(7, lp, _ModelToCamPerturbed[6]);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (gtid.x == 0)
+    {
+        for (uint p = 0; p < 8; p++)
+        {
+            InterlockedAdd(_Accumulator[p * 2], gs_localCount[p]);
+            InterlockedAdd(_Accumulator[p * 2 + 1], gs_localLoss[p]);
+        }
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// Kernel 5: ComputeGaussNewtonStep  (NEW — Phase 2+3)
+// ════════════════════════════════════════════════════════════════
+//
+// Projects each Gaussian through the kinematic chain, samples the
+// distance field, computes 7-channel finite-difference Jacobian,
+// and accumulates J^T J (7×7 Hessian) and J^T e (7 gradient).
+//
+// State vector (7 DOF):
+//   [tx, ty, tz, rx, ry, rz, hinge]
+// Base rotation is perturbed as Euler angles (rx, ry, rz) around
+// the nominal quaternion.
+
+// ── GN uniforms ─────────────────────────────────────────────────
+
+Texture2D<float> _DistanceField;      // JFA distance field [0,1]
+Texture2D<float> _OcclusionMaskGN;    // occlusion mask (same as _OcclusionMask)
+uint _OcclusionMaskGNValid;
+
+// 7-DOF nominal state
+float3 _GN_BasePos;                   // world-space base translation
+float4 _GN_BaseRot;                   // world-space base rotation quaternion (x,y,z,w)
+float  _GN_HingeAngle;                // hinge angle (degrees)
+
+// Kinematic chain geometry (base-local)
+float3 _GN_HingeLocalPos;
+float3 _GN_HingeAxis;                 // unit axis of rotation (in base space)
+float3 _GN_ForearmLocalPos;           // forearm origin relative to hinge
+float4 _GN_ForearmLocalRot;           // forearm rotation relative to hinge (quat)
+
+// Camera extrinsics
+float4x4 _GN_WorldToCam;
+
+// Perturbation epsilons
+float _GN_EpsTrans;   // metres
+float _GN_EpsRot;     // degrees
+float _GN_EpsHinge;   // degrees
+
+// Splat group  (0 = base, 1 = forearm)
+uint _GN_SplatGroup;
+
+// 1 = full Jacobian + stats (default), 0 = stats only (fast hinge search)
+int _GN_ComputeJacobian;
+
+// ── GN accumulator buffers ──────────────────────────────────────
+// Layout:
+//   _GN_H_Pos[0..48]:  Hessian positive contributions  (7×7 row-major)
+//   _GN_H_Neg[0..48]:  Hessian negative contributions
+//   _GN_G_Pos[0..6]:   Gradient positive contributions
+//   _GN_G_Neg[0..6]:   Gradient negative contributions
+//   _GN_Stats[0]:       splat count
+//   _GN_Stats[1]:       total loss (diagnostic)
+RWStructuredBuffer<uint> _GN_H_Pos;
+RWStructuredBuffer<uint> _GN_H_Neg;
+RWStructuredBuffer<uint> _GN_G_Pos;
+RWStructuredBuffer<uint> _GN_G_Neg;
+RWStructuredBuffer<uint> _GN_Stats;   // [count, lossSum]
+
+#define GN_ACCUM_SCALE 1000000.0      // fixed-point precision
+
+// ── Quaternion helpers ──────────────────────────────────────────
+
+float3x3 QuatToRot3x3(float4 q)
+{
+    // q = (x, y, z, w)
+    float xx = q.x * q.x; float yy = q.y * q.y; float zz = q.z * q.z;
+    float xy = q.x * q.y; float xz = q.x * q.z; float yz = q.y * q.z;
+    float wx = q.w * q.x; float wy = q.w * q.y; float wz = q.w * q.z;
+    return float3x3(
+        1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz),       2.0 * (xz + wy),
+        2.0 * (xy + wz),       1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx),
+        2.0 * (xz - wy),       2.0 * (yz + wx),       1.0 - 2.0 * (xx + yy)
+    );
+}
+
+float4x4 TRS_Quat(float3 pos, float4 quat)
+{
+    float3x3 R = QuatToRot3x3(quat);
+    return float4x4(
+        float4(R._m00, R._m01, R._m02, pos.x),
+        float4(R._m10, R._m11, R._m12, pos.y),
+        float4(R._m20, R._m21, R._m22, pos.z),
+        float4(0, 0, 0, 1)
+    );
+}
+
+// Euler (degrees) → quaternion for perturbation
+float4 EulerToQuat(float rx, float ry, float rz)
+{
+    float hx = rx * 0.00872664626; // * PI/360
+    float hy = ry * 0.00872664626;
+    float hz = rz * 0.00872664626;
+    float sx = sin(hx); float cx = cos(hx);
+    float sy = sin(hy); float cy = cos(hy);
+    float sz = sin(hz); float cz = cos(hz);
+    return float4(
+        sx * cy * cz - cx * sy * sz,
+        cx * sy * cz + sx * cy * sz,
+        cx * cy * sz - sx * sy * cz,
+        cx * cy * cz + sx * sy * sz
+    );
+}
+
+// QuatMul is provided by GaussianSplatting.hlsl
+
+// Axis-angle rotation quaternion (angle in degrees, axis must be unit)
+float4 AxisAngleToQuat(float3 axis, float angleDeg)
+{
+    float halfAngle = angleDeg * 0.00872664626; // * PI/360
+    float s = sin(halfAngle);
+    return float4(axis * s, cos(halfAngle));
+}
+
+// ── Forward Kinematics ──────────────────────────────────────────
+
+// Compute model-to-camera matrix given the 7-DOF state.
+// splatGroup: 0 = base, 1 = forearm
+float4x4 FK_ModelToCam(float3 basePos, float4 baseRotQ, float hingeAngle, uint splatGroup)
+{
+    float4x4 baseToWorld = TRS_Quat(basePos, baseRotQ);
+
+    if (splatGroup == 0)
+    {
+        // Base splat: model origin IS base origin
+        return mul(_GN_WorldToCam, baseToWorld);
+    }
+    else
+    {
+        // Forearm splat: base → hinge → forearm chain
+        float4 hingeRotQ = AxisAngleToQuat(_GN_HingeAxis, hingeAngle);
+        float4x4 hingeToBase = TRS_Quat(_GN_HingeLocalPos, hingeRotQ);
+        float4x4 forearmToHinge = TRS_Quat(_GN_ForearmLocalPos, _GN_ForearmLocalRot);
+        float4x4 forearmToWorld = mul(mul(baseToWorld, hingeToBase), forearmToHinge);
+        return mul(_GN_WorldToCam, forearmToWorld);
+    }
+}
+
+// ── Project + sample distance field ─────────────────────────────
+
+// Returns distance-field loss ∈ [0, 1].
+// 0 = perfect alignment (on edge), 1 = far from any edge.
+// Returns 2.0 if the point is behind the camera or outside the image.
+float SampleLoss(float3 localPos, float4x4 modelToCam)
+{
+    float4 cp = mul(modelToCam, float4(localPos, 1.0));
+    if (cp.z <= 0.001) return 2.0; // behind camera
+
+    // 1-metre spatial crop
+    if (distance(cp.xyz, _AnchorCenterCam) > 1.0) return 2.0;
+
+    float2 px = float2(cp.x / cp.z * _Intrinsics.x + _Intrinsics.z,
+                        cp.y / cp.z * _Intrinsics.y + _Intrinsics.w);
+    float2 uv = px / _ImgSize;
+
+    if (!all(uv >= 0.0 && uv <= 1.0)) return 2.0;
+
+    // Occlusion check
+    if (_OcclusionMaskGNValid)
+    {
+        float occ = _OcclusionMaskGN.SampleLevel(sampler_LinearClamp, uv, 0);
+        if (occ > 0.5) return 2.0;
+    }
+
+    return _DistanceField.SampleLevel(sampler_LinearClamp, uv, 0);
+}
+
+// ── Quantisation helpers ────────────────────────────────────────
+
+void Acc_Grad(uint slot, float value)
+{
+    if (value >= 0.0)
+        InterlockedAdd(_GN_G_Pos[slot], (uint)(value * GN_ACCUM_SCALE));
+    else
+        InterlockedAdd(_GN_G_Neg[slot], (uint)(-value * GN_ACCUM_SCALE));
+}
+
+void Acc_Hess(uint row, uint col, float value)
+{
+    uint slot = row * 7 + col;
+    if (value >= 0.0)
+        InterlockedAdd(_GN_H_Pos[slot], (uint)(value * GN_ACCUM_SCALE));
+    else
+        InterlockedAdd(_GN_H_Neg[slot], (uint)(-value * GN_ACCUM_SCALE));
+}
+
+// ── Kernel entry point ──────────────────────────────────────────
+
+#define GN_GROUP_SIZE 256
+groupshared uint  gs_gnCount;
+groupshared uint  gs_gnLossSum;   // quantised float (int bits of loss * GN_ACCUM_SCALE)
+
+[numthreads(GN_GROUP_SIZE, 1, 1)]
+void ComputeGaussNewtonStep(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+{
+    // Init group-shared counters
+    if (gtid.x == 0)
+    {
+        gs_gnCount = 0;
+        gs_gnLossSum = 0.0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    uint sidx = gid.x * GN_GROUP_SIZE + gtid.x;
+    bool validSplat = (sidx < _SplatCount) && ((sidx % _SplatStride) == 0);
+
+    // ── 1. Nominal pose (7-DOF centre) ─────────────────
+    float3 lp = (float3)0;
+    float e0 = 2.0;
+    if (validSplat)
+    {
+        lp = LoadSplatPos(sidx);
+        float4x4 nomCam = FK_ModelToCam(_GN_BasePos, _GN_BaseRot, _GN_HingeAngle, _GN_SplatGroup);
+        e0 = SampleLoss(lp, nomCam);
+    }
+    validSplat = validSplat && (e0 <= 1.5); // reject invalid projections
+
+    // ── 2. Finite-difference Jacobian (7 perturbations: 3 trans + 3 rot + hinge) ─
+    // Only computed when _GN_ComputeJacobian≠0 (skipped during fast hinge search).
+    float J[7] = { 0,0,0,0,0,0,0 };
+    if (_GN_ComputeJacobian != 0 && validSplat)
+    {
+        float eps[7] = {
+            _GN_EpsTrans, _GN_EpsTrans, _GN_EpsTrans,
+            _GN_EpsRot,   _GN_EpsRot,   _GN_EpsRot,
+            _GN_EpsHinge
+        };
+
+        // Perturbation 0-2: translation
+        {
+            float3 pertTrans[3] = {
+                float3(eps[0], 0, 0), float3(0, eps[1], 0), float3(0, 0, eps[2])
+            };
+            [unroll] for (int j = 0; j < 3; j++)
+            {
+                float3 bp = _GN_BasePos + mul(QuatToRot3x3(_GN_BaseRot), pertTrans[j]);
+                float4x4 m2c = FK_ModelToCam(bp, _GN_BaseRot, _GN_HingeAngle, _GN_SplatGroup);
+                float ej = SampleLoss(lp, m2c);
+                J[j] = (ej > 1.5) ? 0.0 : (ej - e0) / eps[j];
+            }
+        }
+
+        // Perturbation 3-5: rotation (Euler angles about base axes)
+        {
+            float4 pertEuler[3] = {
+                float4(eps[3], 0, 0, 0), float4(0, eps[4], 0, 0), float4(0, 0, eps[5], 0)
+            };
+            [unroll] for (int j = 3; j < 6; j++)
+            {
+                int k = j - 3;
+                float4 deltaQ = EulerToQuat(pertEuler[k].x, pertEuler[k].y, pertEuler[k].z);
+                float4 pertQ = QuatMul(deltaQ, _GN_BaseRot);
+                float4x4 m2c = FK_ModelToCam(_GN_BasePos, pertQ, _GN_HingeAngle, _GN_SplatGroup);
+                float ej = SampleLoss(lp, m2c);
+                J[j] = (ej > 1.5) ? 0.0 : (ej - e0) / eps[j];
+            }
+        }
+
+        // Perturbation 6: hinge angle
+        {
+            float ph = _GN_HingeAngle + eps[6];
+            float4x4 m2c = FK_ModelToCam(_GN_BasePos, _GN_BaseRot, ph, _GN_SplatGroup);
+            float ej = SampleLoss(lp, m2c);
+            J[6] = (ej > 1.5) ? 0.0 : (ej - e0) / eps[6];
+        }
+    }
+
+    // ── 3. Accumulate into Hessian H = J^T J  ──────────
+    // H is symmetric — compute upper triangle and mirror
+    if (_GN_ComputeJacobian != 0)
+    {
+        [unroll] for (uint r = 0; r < 7; r++)
+        {
+            [unroll] for (uint c = r; c < 7; c++)
+            {
+                float h = J[r] * J[c];
+                Acc_Hess(r, c, h);
+            }
+        }
+
+        // ── 4. Accumulate gradient g = J^T * e0 ────────────
+        [unroll] for (uint ri = 0; ri < 7; ri++)
+        {
+            Acc_Grad(ri, J[ri] * e0);
+        }
+    }
+
+    // ── 5. Accumulate diagnostics ──────────────────────
+    if (validSplat)
+    {
+        InterlockedAdd(gs_gnCount, 1u);
+        InterlockedAdd(gs_gnLossSum, (uint)(e0 * GN_ACCUM_SCALE));
+    }
+
+    // ── Write per-group totals ─────────────────────────
+    GroupMemoryBarrierWithGroupSync();
+    if (gtid.x == 0)
+    {
+        InterlockedAdd(_GN_Stats[0], gs_gnCount);
+        InterlockedAdd(_GN_Stats[1], gs_gnLossSum);
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// Kernel 2: ComputePhotometricLoss  (unchanged from original)
+// ════════════════════════════════════════════════════════════════
+
+#define PHOTOM_GROUP_SIZE 8
+groupshared uint gs_photometricCount;
+groupshared uint gs_photometricError;
+
+[numthreads(PHOTOM_GROUP_SIZE, PHOTOM_GROUP_SIZE, 1)]
+void ComputePhotometricLoss(uint3 id : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
+{
+    uint flatIdx = gtid.y * PHOTOM_GROUP_SIZE + gtid.x;
+    if (flatIdx == 0)
+    {
+        gs_photometricCount = 0;
+        gs_photometricError = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (id.x < (uint)_ImgSize.x && id.y < (uint)_ImgSize.y)
+    {
+        float2 uv = (float2(id.xy) + 0.5) / _ImgSize;
+        float3 camRGB = _CameraFrame.SampleLevel(sampler_LinearClamp, uv, 0).rgb;
+        float3 renderedRGB = _RenderedSplatFrame.SampleLevel(sampler_LinearClamp, uv, 0).rgb;
+        float error = distance(camRGB, renderedRGB);
+        uint quantized = (uint)(error * 100000.0);
+        InterlockedAdd(gs_photometricCount, 1u);
+        InterlockedAdd(gs_photometricError, quantized);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (flatIdx == 0)
+    {
+        InterlockedAdd(_PhotometricAccumulator[0], gs_photometricCount);
+        InterlockedAdd(_PhotometricAccumulator[1], gs_photometricError);
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// Separable Blur (unchanged, kept for backward compat)
+// ════════════════════════════════════════════════════════════════
+
+Texture2D<float> _BlurSource;
+RWTexture2D<float> _BlurTarget;
+int _BlurRadius;
+
+[numthreads(16, 16, 1)]
+void BlurHorizontal(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)_ImgSize.x || id.y >= (uint)_ImgSize.y) return;
+    float sum = 0.0;
+    for (int i = -_BlurRadius; i <= _BlurRadius; i++)
+    {
+        int2 coord = int2(clamp((int)id.x + i, 0, (int)_ImgSize.x - 1), id.y);
+        sum += _BlurSource[coord].x;
+    }
+    _BlurTarget[id.xy] = sum / (float)(_BlurRadius * 2 + 1);
+}
+
+[numthreads(16, 16, 1)]
+void BlurVertical(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)_ImgSize.x || id.y >= (uint)_ImgSize.y) return;
+    float sum = 0.0;
+    for (int i = -_BlurRadius; i <= _BlurRadius; i++)
+    {
+        int2 coord = int2(id.x, clamp((int)id.y + i, 0, (int)_ImgSize.y - 1));
+        sum += _BlurSource[coord].x;
+    }
+    _BlurTarget[id.xy] = sum / (float)(_BlurRadius * 2 + 1);
+}

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- BLE permissions for HM-10 on Quest 3 -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+                     android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+
+    <!-- Spatial Anchor persistence permission -->
+    <uses-permission android:name="com.oculus.permission.USE_ANCHOR_API" />
+    <!-- Runtime consent for spatial data. Current Meta OpenXR versions no longer
+         request this automatically, and anchor persistence can fail with
+         FailurePermissionInsufficient when it has not been granted. -->
+    <uses-permission android:name="com.oculus.permission.USE_SCENE" />
+
+    <!-- Passthrough Camera API (Horizon OS v74+) for 3DGS visual tracking.
+         Both CAMERA (Android) and HEADSET_CAMERA (Horizon OS) are required.
+         The CAMERA permission alone gives access to the avatar/phone camera;
+         HEADSET_CAMERA is needed for the forward-facing passthrough RGB cameras. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="horizonos.permission.HEADSET_CAMERA" />
+
+    <!-- Declare Camera2 hardware requirement — the app will not install
+         on devices that lack a Camera2-capable camera subsystem. -->
+    <uses-feature android:name="android.hardware.camera2.any" android:required="true" />
+
+    <!-- Horizon OS passthrough camera feature. Required because the app
+         depends on the forward-facing RGB passthrough cameras for visual
+         tracking. -->
+    <uses-feature android:name="horizonos.feature.HEADSET_CAMERA" android:required="true" />
+
+    <uses-feature android:name="android.hardware.bluetooth_le"
+                  android:required="true" />
+
+    <application>
+        <activity android:name="com.unity3d.player.UnityPlayerGameActivity"
+                  android:theme="@style/BaseUnityGameActivityTheme"
+                  android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="unityplayer.UnityActivity" android:value="true" />
+        </activity>
+    </application>
+</manifest>

@@ -1,0 +1,8 @@
+{
+  "operation": "vertical_image_orientation_repair",
+  "pixel_mapping": "x' = x; y' = image_height - 1 - y",
+  "images": 3200,
+  "qa_images": 320,
+  "labels_updated": 0,
+  "reason": "pixels were out of sync with already-mirrored labels"
+}

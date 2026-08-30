@@ -1,0 +1,5 @@
+{
+  "verdict": "PENDING",
+  "diagnosis": "",
+  "next_action": "Confirm whether the cleared legacy checkpoints should be restored, then evaluate the selected checkpoint against gate-v001."
+}

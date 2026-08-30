@@ -1,0 +1,6 @@
+{
+  "legacy_source": "checkpoints/",
+  "structured_run": false,
+  "data_root": "datasets/synthetic/v001",
+  "real_data_root": "datasets/real/v001"
+}

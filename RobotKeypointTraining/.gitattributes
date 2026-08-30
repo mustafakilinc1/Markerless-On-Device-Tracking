@@ -1,0 +1,9 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+# Shell scripts must keep LF endings. With text=auto alone these get CRLF on a
+# Windows checkout, and a CRLF shebang fails on Linux with
+# "bad interpreter: /bin/bash^M" — which is exactly where these run.
+*.sh text eol=lf
+# Slurm batch scripts are shell too, and are submitted on the cluster.
+*.sbatch text eol=lf
+real_clean.tgz filter=lfs diff=lfs merge=lfs -text

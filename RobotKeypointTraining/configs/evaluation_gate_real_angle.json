@@ -1,0 +1,16 @@
+{
+  "protocol_version": "real-angle-gain-v001",
+  "_why": "PCK and synthetic val MAE both passed while the system failed by 22.6 deg on device, because neither measures range compression. This gate's primary number is retained gain: the slope of predicted vs true hinge angle against BLE ground truth. Scored by scripts/evaluate_real_angle.py.",
+  "retained_gain": 0.85,
+  "real_angle_mae_deg": 8.0,
+  "real_angle_decile_mae_deg": 12.0,
+  "min_training_support_fraction": 0.03,
+  "max_hinge_age_seconds": 0.2,
+  "holdout_seed": 1337,
+  "_baseline": {
+    "run": "synth_009",
+    "retained_gain": 0.308,
+    "device_fit": "theta_hat = -0.308 * theta - 42.0",
+    "note": "Measured on device, not from this script. The script's own re-score of synth_009 is recorded in synth_009/real_angle_metrics.json."
+  }
+}

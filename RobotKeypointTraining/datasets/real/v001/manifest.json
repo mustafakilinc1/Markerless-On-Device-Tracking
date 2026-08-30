@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "dataset_id": "real-v001",
+  "kind": "real",
+  "version": "v001",
+  "status": "ready",
+  "images": 5238,
+  "labels": 5208,
+  "content_sha256": "d4fcb3991c52c7b98a4514a01fffcb2a31ba13c8a69a9fa0cf9236a28c2dad7d",
+  "holdout_seed": 1337,
+  "notes": "The frozen holdout is only read by scripts/evaluate.py.",
+  "backgrounds": 0,
+  "qa": 0,
+  "total_files": 10446,
+  "total_bytes": 359175957,
+  "inventory_sha256": "8ea6ec91aee07072dbe59d4b494219c1647fe98c63dbdce7cdfae2cf59782bbc",
+  "generated_at": "2026-08-09T15:28:01.173484+00:00"
+}

@@ -1,0 +1,71 @@
+{
+  "weights": "/scratch/anonuser/RobotKeypointTraining/runs/synth_012/checkpoints/best.pth",
+  "sha256": "6faced315aaa40a8",
+  "synthetic_data_root": "/scratch.local/anonuser/rkt_10199426/synthetic",
+  "evaluation_protocol": "gate-v001",
+  "synthetic_val": {
+    "n_samples": 49480,
+    "mean_px_error": 2.4228246212005615,
+    "median_px_error": 1.147995948791504,
+    "p90_px_error": 3.0581307411193848,
+    "mean_peak": 0.7189005017280579,
+    "min_mean_peak_per_kp": 0.6792725324630737,
+    "pck3": 0.8965305847480464,
+    "pck5": 0.9534963621665319,
+    "pck10": 0.9773780652115333,
+    "per_keypoint": [
+      {
+        "kp": 0,
+        "pck5": 0.9485852869846403,
+        "mean_px_error": 2.902101516723633,
+        "mean_peak": 0.6792907118797302
+      },
+      {
+        "kp": 1,
+        "pck5": 0.9561236863379143,
+        "mean_px_error": 1.9929865598678589,
+        "mean_peak": 0.7488784790039062
+      },
+      {
+        "kp": 2,
+        "pck5": 0.9557801131770413,
+        "mean_px_error": 2.3733856678009033,
+        "mean_peak": 0.7285323739051819
+      }
+    ]
+  },
+  "synthetic_val_split": {
+    "n_groups": 203003,
+    "n_frames": 495596,
+    "max_group_size": 129,
+    "mean_group_size": 2.441323527238514,
+    "n_train": 446116,
+    "n_val": 49480,
+    "labels_unreadable": 0,
+    "policy": "group-wise"
+  },
+  "gates": [
+    {
+      "name": "real_holdout_pck5",
+      "status": "SKIP",
+      "note": "the number that decides shipping"
+    },
+    {
+      "name": "synthetic_val_pck5",
+      "status": "PASS",
+      "value": 0.9534963621665319,
+      "threshold": 0.85,
+      "op": ">=",
+      "note": "guards against catastrophic forgetting"
+    },
+    {
+      "name": "min_keypoint_peak",
+      "status": "PASS",
+      "value": 0.6792725324630737,
+      "threshold": 0.15,
+      "op": ">=",
+      "note": "weakest keypoint must still produce a usable peak"
+    }
+  ],
+  "passed": true
+}

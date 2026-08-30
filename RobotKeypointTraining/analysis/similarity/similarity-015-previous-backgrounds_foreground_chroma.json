@@ -1,0 +1,22 @@
+{
+  "schema": "paired-foreground-chroma@1",
+  "synthetic": "D:\\Unity\\RobotKeypointTraining\\datasets\\synthetic\\iterations\\similarity-015-previous-backgrounds",
+  "real": "D:\\Unity\\RobotKeypointTraining\\datasets\\real\\v002",
+  "pair_count": 225,
+  "delta_a": {
+    "median": 0.11032819747924805,
+    "p10": -0.3008782863616943,
+    "p90": 0.5559206008911132
+  },
+  "delta_b": {
+    "median": -0.08064460754394531,
+    "median_absolute": 0.4611377716064453,
+    "p10": -1.3375499725341797,
+    "p90": 1.0633607864379881,
+    "warm_fraction_over_2": 0.07111111111111111
+  },
+  "chroma_delta_e": {
+    "median": 0.554634111007199,
+    "p90": 2.8594779565418937
+  }
+}

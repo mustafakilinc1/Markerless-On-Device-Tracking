@@ -1,0 +1,34 @@
+{
+  "operation": "rebuild_real_dataset",
+  "source": "v002",
+  "images": 3230,
+  "labels": 3230,
+  "corrections": [
+    "labels re-derived from stored 3D geometry, not patched in 2D",
+    "fy corrected from the anisotropic-squash bug fixed 2026-08-19",
+    "outstanding vertical mirror on labels removed (pixels unchanged)",
+    "crop_rect recomputed with ComputeArcCrop under corrected intrinsics"
+  ],
+  "intrinsics_before": {
+    "fx": 865.61,
+    "fy": 649.2075,
+    "cx": 634.5961,
+    "cy": 478.647,
+    "width": 1280,
+    "height": 960
+  },
+  "intrinsics_after": {
+    "fx": 865.61,
+    "fy": 865.61,
+    "cx": 634.5961,
+    "cy": 478.196,
+    "width": 1280,
+    "height": 960
+  },
+  "sensor_resolution": [
+    1280,
+    1280
+  ],
+  "crop_fallbacks": 14,
+  "generated_at": "2026-08-26T12:37:11.587954+00:00"
+}

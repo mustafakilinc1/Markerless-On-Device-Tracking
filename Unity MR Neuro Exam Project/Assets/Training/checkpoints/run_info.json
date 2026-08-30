@@ -1,0 +1,16 @@
+{
+  "input_size": 192,
+  "heatmap_size": 48,
+  "heatmap_sigma": 1.5,
+  "batch_size": 16,
+  "epochs": 80,
+  "learning_rate": 0.001,
+  "pos_weight": 10.0,
+  "dsnt_lambda": 0.5,
+  "num_keypoints": 3,
+  "best_val_loss": 0.01730258121713996,
+  "best_pck5": 0.823,
+  "train_samples": 18000,
+  "val_samples": 2000,
+  "params": 782019
+}

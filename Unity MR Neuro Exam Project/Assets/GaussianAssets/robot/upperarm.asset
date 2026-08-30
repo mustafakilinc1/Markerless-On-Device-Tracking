@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 33b71fae31e6c7d438e8566dc713e666, type: 3}
+  m_Name: upperarm
+  m_EditorClassIdentifier: GaussianSplatting::GaussianSplatting.Runtime.GaussianSplatAsset
+  m_FormatVersion: 20231020
+  m_SplatCount: 32944
+  m_BoundsMin: {x: -0.31944275, y: -1.0983266, z: -0.35679182}
+  m_BoundsMax: {x: 0.28952438, y: 0.19958706, z: 0.50085825}
+  m_DataHash:
+    serializedVersion: 2
+    Hash: 16cd66b86d211f575ac176a575623a46
+  m_PosFormat: 0
+  m_ScaleFormat: 0
+  m_SHFormat: 0
+  m_ColorFormat: 0
+  m_PosData: {fileID: 4900000, guid: 45b7d77824d6f6a49993adb57d113860, type: 3}
+  m_ColorData: {fileID: 4900000, guid: 1b972cb35c9906040a72fb825d8ff930, type: 3}
+  m_OtherData: {fileID: 4900000, guid: 9d997d71190d25b4993917a8e21bc29b, type: 3}
+  m_SHData: {fileID: 4900000, guid: 9a2a5a33438f18048879ddf5f68f14b4, type: 3}
+  m_ChunkData: {fileID: 0}
+  m_Cameras: []

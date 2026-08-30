@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "dataset_id": "real-v002",
+  "kind": "real",
+  "version": "v002",
+  "status": "ready",
+  "images": 3230,
+  "labels": 3230,
+  "content_sha256": "132502f0c0468acf05389aa18207c46ae7bfa86d359985c0a92836bb9b81357f",
+  "holdout_seed": 1337,
+  "notes": "Schema-v2 full-frame JPEG captures. Fine-tuning applies each label's crop_rect before resizing to 192x192. The frozen holdout is only read by scripts/evaluate.py. Images were vertically mirrored with labels and camera intrinsics updated consistently.",
+  "backgrounds": 0,
+  "qa": 323,
+  "total_files": 6783,
+  "total_bytes": 503616824,
+  "inventory_sha256": "557035cda979101e7a1819d2ff9080916048eb96b7868cfe77e4f00f0058070f",
+  "generated_at": "2026-08-11T23:41:03.066133+00:00"
+}

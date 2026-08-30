@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 33b71fae31e6c7d438e8566dc713e666, type: 3}
+  m_Name: forearm2
+  m_EditorClassIdentifier: GaussianSplatting::GaussianSplatting.Runtime.GaussianSplatAsset
+  m_FormatVersion: 20231020
+  m_SplatCount: 31835
+  m_BoundsMin: {x: -0.2676265, y: 0.057352263, z: -0.30903685}
+  m_BoundsMax: {x: 0.26045513, y: 1.3852438, z: 0.49415377}
+  m_DataHash:
+    serializedVersion: 2
+    Hash: 95c62accd014b7364d60a54c4dbbef1a
+  m_PosFormat: 0
+  m_ScaleFormat: 0
+  m_SHFormat: 0
+  m_ColorFormat: 0
+  m_PosData: {fileID: 4900000, guid: 96ea59ff87a4d4c428d0c7973f0168a3, type: 3}
+  m_ColorData: {fileID: 4900000, guid: 627cf1614ddce0f439c59f38c8314ddc, type: 3}
+  m_OtherData: {fileID: 4900000, guid: 52c83220a1883494abb56771d3e0f2fc, type: 3}
+  m_SHData: {fileID: 4900000, guid: 5976d816d591f2b45a8e7f659a7a3529, type: 3}
+  m_ChunkData: {fileID: 0}
+  m_Cameras: []

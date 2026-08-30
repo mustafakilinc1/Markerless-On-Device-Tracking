@@ -1,0 +1,4 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+Assets/GaussianAssets/**/*.ply filter=lfs diff=lfs merge=lfs -text
+Assets/GaussianAssets/**/*.bytes filter=lfs diff=lfs merge=lfs -text

@@ -1,0 +1,10 @@
+{
+  "source_weights": "real_only.pth",
+  "source_weights_sha256": "ecd3e20e6afea1d0",
+  "onnx_sha256": "d1910fca824455a2",
+  "exported_at": "2026-08-12T19:32:02+00:00",
+  "training_source": "real_only",
+  "num_keypoints": 3,
+  "real_train_samples": 2176,
+  "real_val_samples": 544
+}

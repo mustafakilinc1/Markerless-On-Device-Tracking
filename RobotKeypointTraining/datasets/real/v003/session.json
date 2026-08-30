@@ -1,0 +1,49 @@
+{
+  "started_at": "2026-08-11T22:01:55.9540230Z",
+  "device": "Oculus Quest 3",
+  "app_version": "1.0",
+  "schema_version": 2,
+  "alignment_confirmed_at_start": true,
+  "intrinsics": {
+    "fx": 865.61,
+    "fy": 865.61,
+    "cx": 634.5961,
+    "cy": 478.196,
+    "width": 1280,
+    "height": 960
+  },
+  "crop": {
+    "hinge_range_deg": [
+      -140.0,
+      0.0
+    ],
+    "arc_samples": 10,
+    "crop_padding": 2.0,
+    "model_input_size": 192,
+    "half_side_floor_frac": 0.55
+  },
+  "capture": {
+    "jpeg_quality": 92,
+    "interval_s": 0.1,
+    "flip_vertically": true
+  },
+  "forearm_rotation_offset": {
+    "x": 11.8661,
+    "y": -5.125,
+    "z": 0.0
+  },
+  "ble_calibration": {
+    "calibrated": true,
+    "raw_min_deg": 3.4169,
+    "raw_max_deg": 137.2537,
+    "raw_span_deg": 133.8368,
+    "angle_multiplier": -1.0,
+    "angle_offset": 3.416908,
+    "invert_mapping": true,
+    "model_min_deg": -133.8368,
+    "model_max_deg": 0.0,
+    "sample_count": 1182,
+    "calibrated_at": "2026-08-11T22:01:49.1741040Z"
+  },
+  "intrinsics_model": "crop_v2"
+}

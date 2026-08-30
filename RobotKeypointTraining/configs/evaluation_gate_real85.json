@@ -1,0 +1,7 @@
+{
+  "protocol_version": "gate-real85-v001",
+  "real_holdout_pck5": 0.85,
+  "synthetic_val_pck5": 0.85,
+  "min_keypoint_peak": 0.15,
+  "holdout_seed": 1337
+}

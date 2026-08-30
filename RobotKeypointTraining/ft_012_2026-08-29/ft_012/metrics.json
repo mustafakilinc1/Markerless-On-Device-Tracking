@@ -1,0 +1,137 @@
+{
+  "weights": "/scratch/anonuser/RobotKeypointTraining/runs/ft_012/checkpoints/fine_tuned.pth",
+  "sha256": "8079e23402f0b333",
+  "synthetic_data_root": "/scratch.local/anonuser/rkt_10215575/synthetic",
+  "evaluation_protocol": "gate-v001",
+  "synthetic_val": {
+    "n_samples": 49480,
+    "mean_px_error": 2.7427685260772705,
+    "median_px_error": 1.3415367603302002,
+    "p90_px_error": 3.533827066421509,
+    "mean_peak": 0.728706419467926,
+    "min_mean_peak_per_kp": 0.6943494081497192,
+    "pck3": 0.8645243869576933,
+    "pck5": 0.9446645109135005,
+    "pck10": 0.974905685798976,
+    "per_keypoint": [
+      {
+        "kp": 0,
+        "pck5": 0.9434721099434115,
+        "mean_px_error": 3.2161779403686523,
+        "mean_peak": 0.6943678259849548
+      },
+      {
+        "kp": 1,
+        "pck5": 0.947210994341148,
+        "mean_px_error": 2.3019726276397705,
+        "mean_peak": 0.7642789483070374
+      },
+      {
+        "kp": 2,
+        "pck5": 0.9433104284559418,
+        "mean_px_error": 2.7101550102233887,
+        "mean_peak": 0.7274724245071411
+      }
+    ]
+  },
+  "synthetic_val_split": {
+    "n_groups": 203003,
+    "n_frames": 495596,
+    "max_group_size": 129,
+    "mean_group_size": 2.441323527238514,
+    "n_train": 446116,
+    "n_val": 49480,
+    "labels_unreadable": 0,
+    "policy": "group-wise"
+  },
+  "real_data_root": "/scratch.local/anonuser/rkt_10215575/real",
+  "real_holdout": {
+    "n_samples": 484,
+    "mean_px_error": 2.817671060562134,
+    "median_px_error": 1.6597154140472412,
+    "p90_px_error": 4.42164421081543,
+    "mean_peak": 0.850249171257019,
+    "min_mean_peak_per_kp": 0.8002962470054626,
+    "pck3": 0.7754820936639119,
+    "pck5": 0.9194214876033058,
+    "pck10": 0.9820936639118457,
+    "per_keypoint": [
+      {
+        "kp": 0,
+        "pck5": 0.8842975206611571,
+        "mean_px_error": 2.630678176879883,
+        "mean_peak": 0.8741544485092163
+      },
+      {
+        "kp": 1,
+        "pck5": 0.9504132231404959,
+        "mean_px_error": 2.1075072288513184,
+        "mean_peak": 0.8762968182563782
+      },
+      {
+        "kp": 2,
+        "pck5": 0.9235537190082644,
+        "mean_px_error": 3.7148277759552,
+        "mean_peak": 0.8002962470054626
+      }
+    ]
+  },
+  "real_val": {
+    "n_samples": 550,
+    "mean_px_error": 2.738997459411621,
+    "median_px_error": 1.689774513244629,
+    "p90_px_error": 4.363740921020508,
+    "mean_peak": 0.8470878005027771,
+    "min_mean_peak_per_kp": 0.7941964864730835,
+    "pck3": 0.786060606060606,
+    "pck5": 0.9351515151515152,
+    "pck10": 0.9806060606060606,
+    "per_keypoint": [
+      {
+        "kp": 0,
+        "pck5": 0.9036363636363637,
+        "mean_px_error": 2.7192542552948,
+        "mean_peak": 0.8698799014091492
+      },
+      {
+        "kp": 1,
+        "pck5": 0.9545454545454546,
+        "mean_px_error": 2.2089552879333496,
+        "mean_peak": 0.8771870136260986
+      },
+      {
+        "kp": 2,
+        "pck5": 0.9472727272727273,
+        "mean_px_error": 3.2887814044952393,
+        "mean_peak": 0.7941964268684387
+      }
+    ]
+  },
+  "gates": [
+    {
+      "name": "real_holdout_pck5",
+      "status": "PASS",
+      "value": 0.9194214876033058,
+      "threshold": 0.9,
+      "op": ">=",
+      "note": "the number that decides shipping"
+    },
+    {
+      "name": "synthetic_val_pck5",
+      "status": "PASS",
+      "value": 0.9446645109135005,
+      "threshold": 0.85,
+      "op": ">=",
+      "note": "guards against catastrophic forgetting"
+    },
+    {
+      "name": "min_keypoint_peak",
+      "status": "PASS",
+      "value": 0.8002962470054626,
+      "threshold": 0.15,
+      "op": ">=",
+      "note": "weakest keypoint must still produce a usable peak"
+    }
+  ],
+  "passed": true
+}

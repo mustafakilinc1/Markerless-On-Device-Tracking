@@ -1,0 +1,20 @@
+{
+  "schema": "real_pose_reference_index@1",
+  "real_root": "D:\\Unity\\RobotKeypointTraining\\datasets\\real\\v002",
+  "index": "D:\\Unity\\RobotKeypointTraining\\datasets\\real\\v002\\reference_bank\\pose_index.npz",
+  "reference_count": 3230,
+  "distance_m": {
+    "minimum": 0.19886980950832367,
+    "p05": 0.25408464670181274,
+    "median": 0.40823596715927124,
+    "p95": 0.5233201384544373,
+    "maximum": 0.7521929740905762
+  },
+  "hinge_degrees": {
+    "minimum": -132.37942504882812,
+    "p05": -129.14614868164062,
+    "median": -63.330772399902344,
+    "p95": -3.1012609004974365,
+    "maximum": 0.0
+  }
+}

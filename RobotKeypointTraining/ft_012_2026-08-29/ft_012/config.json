@@ -1,0 +1,5 @@
+{
+  "data_root": "datasets/synthetic/v004-raw",
+  "real_data_root": "datasets/real/v003",
+  "angle_loss_weight": 0.3
+}

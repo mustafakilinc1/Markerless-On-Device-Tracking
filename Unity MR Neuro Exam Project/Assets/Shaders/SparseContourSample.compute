@@ -1,0 +1,522 @@
+// ──────────────────────────────────────────────────────────────
+// SparseContourSample.compute
+// GPU-accelerated normal-equations builder for sparse keypoint
+// + contour tracking (Phase 6 of the 3DGS tracking redesign).
+//
+// Replaces the CPU Burst/Jobs BuildNormalEquations loop with a
+// SINGLE threadgroup dispatch.  Uses groupshared float reduction
+// — no InterlockedAdd, no fixed-point scaling, no buffer
+// contamination.  Produces one tiny output buffer (~40 floats)
+// per frame.
+//
+// Architecture:
+//   • 64 threads in a single group
+//   • Each thread handles ceil(N/64) keypoints + contour samples
+//   • Analytic Jacobians (same math as SparsePoseSolver.cs)
+//   • Contour SDF term samples the JFA distance field directly
+//     (no CPU round-trip needed)
+//   • Tree reduction in groupshared memory
+//   • Lane 0 writes 28 H + 7 g + 1 loss + 4 diagnostics → 40 floats
+//
+// Acceptance: GPU path matches CPU within tolerance; one readback per frame.
+// ──────────────────────────────────────────────────────────────
+
+#pragma kernel BuildNormalEquations
+
+// ── Thread configuration ─────────────────────────────────
+
+#define THREAD_COUNT 64
+
+// ── Input: 3D keypoints (+ groups) ───────────────────────
+// Packed: positions are in base-local frame; groups 0=Base, 1=Forearm
+
+StructuredBuffer<float3> _Keypoints3D;
+StructuredBuffer<uint>   _KeypointGroups;   // 0=Base, 1=Forearm
+uint _NumKeypoints;
+
+// ── Input: 2D detections (+ confidences) ─────────────────
+
+StructuredBuffer<float2> _Detections2D;
+StructuredBuffer<float>  _Confidences;
+float _MinConfidence;
+
+// ── Input: contour samples (+ groups) ────────────────────
+
+StructuredBuffer<float3> _ContourSamples3D;
+StructuredBuffer<uint>   _ContourGroups;     // same encoding as keypoints
+uint _NumContourSamples;
+
+// ── Input: SDF texture (JFA distance field) ──────────────
+
+Texture2D<float> _SDFTexture;
+uint2 _SDFTexSize;           // width, height of the distance field
+float _ContourSDFWeight;
+uint   _SDFMaxDistance;
+
+// ── Input: camera intrinsics ─────────────────────────────
+
+float4 _CameraIntrinsics;    // x=fx, y=fy, z=cx, w=cy
+float2 _CameraTexSize;       // x=width, y=height
+
+// ── Input: current pose estimate ─────────────────────────
+
+float4x4 _T_co;              // camera-object transform
+float3 _HingeLocalPivot;
+float3 _HingeLocalAxis;
+float _HingeAngle;           // degrees
+
+// ── Input: solver parameters ─────────────────────────────
+
+float _HuberDeltaPx;
+float _AnchorPriorWeight;
+uint  _MinBaseInliers;
+uint  _MinForearmInliers;
+
+// ── Output ───────────────────────────────────────────────
+//
+// Layout (40 floats):
+//   [0..27]  = H upper-triangular (row-major):
+//              H00,H01,H02,H03,H04,H05,H06,
+//              H11,H12,H13,H14,H15,H16,
+//              H22,H23,H24,H25,H26,
+//              H33,H34,H35,H36,
+//              H44,H45,H46,
+//              H55,H56,
+//              H66
+//   [28..34] = g[0..6]
+//   [35]     = totalLoss
+//   [36]     = baseInliers (as float, exact for < 2^24)
+//   [37]     = forearmInliers
+//   [38]     = contourValid
+//   [39]     = contourSumSq
+
+RWStructuredBuffer<float> _Output;
+
+// ── Groupshared memory ───────────────────────────────────
+
+groupshared float gs_H    [THREAD_COUNT * 28];  // packed H for each thread
+groupshared float gs_g    [THREAD_COUNT * 7];   // g for each thread
+groupshared float gs_loss [THREAD_COUNT];       // loss for each thread
+groupshared int   gs_baseInliers    [THREAD_COUNT];
+groupshared int   gs_forearmInliers [THREAD_COUNT];
+groupshared int   gs_contourValid   [THREAD_COUNT];
+groupshared float gs_contourSumSq   [THREAD_COUNT];
+
+// ── Math helpers ─────────────────────────────────────────
+
+/// Rodrigues rotation: rotates v around unit axis by angleDeg degrees.
+float3 RotateByAngleAxis(float3 v, float3 axis, float angleDeg)
+{
+    float angleRad = radians(angleDeg);
+    float c = cos(angleRad);
+    float s = sin(angleRad);
+    return v * c + cross(axis, v) * s + axis * dot(axis, v) * (1.0 - c);
+}
+
+/// Pinhole projection: camera-space point → pixel UV (bottom-left origin).
+float2 Project3DTo2D(float3 pCam, float4 intrin, float imgHeight)
+{
+    float u = intrin.x * pCam.x / pCam.z + intrin.z;
+    float v = imgHeight - (intrin.y * pCam.y / pCam.z + intrin.w);
+    return float2(u, v);
+}
+
+/// Huber loss weight: 1 if |r| ≤ δ, δ/|r| otherwise.
+float HuberWeight(float rNorm, float delta)
+{
+    return (rNorm <= delta) ? 1.0 : delta / rNorm;
+}
+
+/// Huber loss value.
+float HuberLoss(float rNorm, float delta)
+{
+    if (rNorm <= delta)
+        return 0.5 * rNorm * rNorm;
+    return delta * (rNorm - 0.5 * delta);
+}
+
+/// Bilinear sample of the SDF texture at floating-point uv.
+float SampleSDFBilinear(float u, float v, uint2 texSize)
+{
+    u = clamp(u, 0.0, float(texSize.x) - 1.0);
+    v = clamp(v, 0.0, float(texSize.y) - 1.0);
+
+    int x0 = int(floor(u));
+    int y0 = int(floor(v));
+    int x1 = min(x0 + 1, int(texSize.x) - 1);
+    int y1 = min(y0 + 1, int(texSize.y) - 1);
+
+    float fx = u - float(x0);
+    float fy = v - float(y0);
+
+    float s00 = _SDFTexture[uint2(x0, y0)];
+    float s10 = _SDFTexture[uint2(x1, y0)];
+    float s01 = _SDFTexture[uint2(x0, y1)];
+    float s11 = _SDFTexture[uint2(x1, y1)];
+
+    return lerp(lerp(s00, s10, fx), lerp(s01, s11, fx), fy);
+}
+
+// ════════════════════════════════════════════════════════════
+// Index packer: maps (row, col) of 7×7 upper-tri to linear
+//                index in [0..27]
+// ════════════════════════════════════════════════════════════
+uint PackHIdx(uint r, uint c)
+{
+    // Upper-tri row-major:
+    // Row 0: cols 0-6 → indices  0-6
+    // Row 1: cols 1-6 → indices  7-12
+    // Row 2: cols 2-6 → indices 13-17
+    // Row 3: cols 3-6 → indices 18-21
+    // Row 4: cols 4-6 → indices 22-24
+    // Row 5: cols 5-6 → indices 25-26
+    // Row 6: col  6   → index   27
+    if (r == 0) return c;
+    if (r == 1) return 7  + c - 1;
+    if (r == 2) return 13 + c - 2;
+    if (r == 3) return 18 + c - 3;
+    if (r == 4) return 22 + c - 4;
+    if (r == 5) return 25 + c - 5;
+    return 27;  // r==6, c==6
+}
+
+// ── Write thread-local H/g to groupshared ────────────────
+void WriteLocalToGS(uint tid, float hl[28], float gl[7])
+{
+    uint baseH = tid * 28;
+    uint baseG = tid * 7;
+    [unroll] for (uint i = 0; i < 28; i++) gs_H[baseH + i] = hl[i];
+    [unroll] for (uint i = 0; i < 7;  i++) gs_g[baseG + i] = gl[i];
+}
+
+// ── Zero out thread-local arrays ─────────────────────────
+void ZeroLocal(out float hl[28], out float gl[7])
+{
+    [unroll] for (uint i = 0; i < 28; i++) hl[i] = 0.0;
+    [unroll] for (uint i = 0; i < 7;  i++) gl[i] = 0.0;
+}
+
+// ════════════════════════════════════════════════════════════
+// Main kernel
+// ════════════════════════════════════════════════════════════
+
+[numthreads(THREAD_COUNT, 1, 1)]
+void BuildNormalEquations(uint gtid : SV_GroupThreadID)
+{
+    // ── 1. Zero local accumulators ─────────────────────────
+    float localH[28]; float localG[7]; ZeroLocal(localH, localG);
+    float localLoss         = 0.0;
+    int   localBaseInliers  = 0;
+    int   localForearmInliers = 0;
+    int   localContourValid = 0;
+    float localContourSumSq = 0.0;
+
+    // ── Extract R_co and t_co from _T_co ─────────────────
+    float3x3 R_co = float3x3(
+        _T_co._m00, _T_co._m01, _T_co._m02,
+        _T_co._m10, _T_co._m11, _T_co._m12,
+        _T_co._m20, _T_co._m21, _T_co._m22);
+    float3 t_co = float3(_T_co._m03, _T_co._m13, _T_co._m23);
+
+    // ── Hinge rotation quaternion ────────────────────────
+    float3 hingeAxis = normalize(_HingeLocalAxis);
+    // Rodrigues rotation matrix for efficiency
+    float angleRad = radians(_HingeAngle);
+    float c_hinge  = cos(angleRad);
+    float s_hinge  = sin(angleRad);
+
+    // ── 2. Process keypoints (strided assignment) ─────────
+    [loop]
+    for (uint k = gtid; k < _NumKeypoints; k += THREAD_COUNT)
+    {
+        float conf = _Confidences[k];
+        if (conf < _MinConfidence) continue;
+
+        float2 detectedUV = _Detections2D[k];
+        // Invalid detection marker
+        if (detectedUV.x < -1e30) continue;
+        if (detectedUV.x < 0.0 || detectedUV.y < 0.0 ||
+            detectedUV.x >= _CameraTexSize.x || detectedUV.y >= _CameraTexSize.y)
+            continue;
+
+        // ── 3D point in camera space ──────────────────────
+        float3 pLocal = _Keypoints3D[k];
+        if (_KeypointGroups[k] == 1) // Forearm
+        {
+            float3 rel = pLocal - _HingeLocalPivot;
+            pLocal = _HingeLocalPivot + RotateByAngleAxis(rel, hingeAxis, _HingeAngle);
+        }
+
+        float3 pCam = mul(R_co, pLocal) + t_co;
+        if (pCam.z <= 0.001) continue; // behind camera
+
+        // ── Project ───────────────────────────────────────
+        float2 projUV = Project3DTo2D(pCam, _CameraIntrinsics, _CameraTexSize.y);
+
+        // ── Residual ──────────────────────────────────────
+        float rx = projUV.x - detectedUV.x;
+        float ry = projUV.y - detectedUV.y;
+        float rNorm = sqrt(rx * rx + ry * ry);
+
+        float hw = HuberWeight(rNorm, _HuberDeltaPx);
+        float lossContrib = HuberLoss(rNorm, _HuberDeltaPx);
+
+        float weight = conf * hw;
+        localLoss += lossContrib * conf;
+
+        uint grp = _KeypointGroups[k];
+        if (grp == 0) localBaseInliers++;
+        else          localForearmInliers++;
+
+        // ── Projection Jacobian J_π (2×3) ─────────────────
+        float x = pCam.x; float y = pCam.y; float z = pCam.z;
+        float z2 = z * z;
+        float fx = _CameraIntrinsics.x;
+        float fy = _CameraIntrinsics.y;
+
+        float Jpi_00 =  fx / z; float Jpi_01 =  0.0;   float Jpi_02 = -fx * x / z2;
+        float Jpi_10 =  0.0;    float Jpi_11 = -fy / z; float Jpi_12 =  fy * y / z2;
+
+        // ── Full 2×7 Jacobian rows ────────────────────────
+        float Jrow0[7], Jrow1[7];
+
+        // Translation cols
+        Jrow0[0] = Jpi_00; Jrow0[1] = Jpi_01; Jrow0[2] = Jpi_02;
+        Jrow1[0] = Jpi_10; Jrow1[1] = Jpi_11; Jrow1[2] = Jpi_12;
+
+        // Rotation cols: dP/dωₓ=(0, -z, y), dP/dωʸ=(z, 0, -x), dP/dωᶻ=(-y, x, 0)
+        Jrow0[3] = Jpi_01 * (-z) + Jpi_02 * y;
+        Jrow1[3] = Jpi_11 * (-z) + Jpi_12 * y;
+        Jrow0[4] = Jpi_00 * z + Jpi_02 * (-x);
+        Jrow1[4] = Jpi_10 * z + Jpi_12 * (-x);
+        Jrow0[5] = Jpi_00 * (-y) + Jpi_01 * x;
+        Jrow1[5] = Jpi_10 * (-y) + Jpi_11 * x;
+
+        // Hinge column (6)
+        if (_KeypointGroups[k] == 1)
+        {
+            float3 rotatedRel = RotateByAngleAxis(
+                _Keypoints3D[k] - _HingeLocalPivot, hingeAxis, _HingeAngle);
+            float3 dP_dtheta_local = cross(hingeAxis, rotatedRel);
+            float3 dP_dtheta_cam   = mul(R_co, dP_dtheta_local);
+            Jrow0[6] = Jpi_00 * dP_dtheta_cam.x + Jpi_01 * dP_dtheta_cam.y + Jpi_02 * dP_dtheta_cam.z;
+            Jrow1[6] = Jpi_10 * dP_dtheta_cam.x + Jpi_11 * dP_dtheta_cam.y + Jpi_12 * dP_dtheta_cam.z;
+        }
+        else
+        {
+            Jrow0[6] = 0.0;
+            Jrow1[6] = 0.0;
+        }
+
+        // ── Accumulate into H and g ────────────────────────
+        float wx = weight * rx;
+        float wy = weight * ry;
+
+        for (uint i = 0; i < 7; i++)
+        {
+            localG[i] += Jrow0[i] * wx + Jrow1[i] * wy;
+            for (uint j = i; j < 7; j++)
+            {
+                float hij = Jrow0[i] * Jrow0[j] * weight +
+                            Jrow1[i] * Jrow1[j] * weight;
+                uint idx = PackHIdx(i, j);
+                localH[idx] += hij;
+            }
+        }
+    }
+
+    // ── 3. Process contour samples (strided) ───────────────
+    float wc = _ContourSDFWeight;
+    if (wc > 0.0 && _NumContourSamples > 0)
+    {
+        [loop]
+        for (uint m = gtid; m < _NumContourSamples; m += THREAD_COUNT)
+        {
+            float3 csLocal = _ContourSamples3D[m];
+            if (_ContourGroups[m] == 1) // Forearm
+            {
+                float3 rel = csLocal - _HingeLocalPivot;
+                csLocal = _HingeLocalPivot + RotateByAngleAxis(rel, hingeAxis, _HingeAngle);
+            }
+
+            float3 cCam = mul(R_co, csLocal) + t_co;
+            if (cCam.z <= 0.001) continue;
+
+            // Project to 2D
+            float2 cUV = Project3DTo2D(cCam, _CameraIntrinsics, _CameraTexSize.y);
+
+            // Convert image UV → SDF texture UV
+            float sdfU = cUV.x * float(_SDFTexSize.x) / _CameraTexSize.x;
+            float sdfV = cUV.y * float(_SDFTexSize.y) / _CameraTexSize.y;
+
+            if (sdfU < 0.0 || sdfU >= float(_SDFTexSize.x) ||
+                sdfV < 0.0 || sdfV >= float(_SDFTexSize.y))
+                continue;
+
+            // Sample SDF + gradient (finite-diff in SDF space)
+            float sdfVal = SampleSDFBilinear(sdfU, sdfV, _SDFTexSize);
+            float du = 1.0;
+            float dv = 1.0;
+            float sdf_px = SampleSDFBilinear(sdfU + du, sdfV,      _SDFTexSize);
+            float sdf_mx = SampleSDFBilinear(sdfU - du, sdfV,      _SDFTexSize);
+            float sdf_py = SampleSDFBilinear(sdfU,      sdfV + dv, _SDFTexSize);
+            float sdf_my = SampleSDFBilinear(sdfU,      sdfV - dv, _SDFTexSize);
+
+            float gradSDF_u = (sdf_px - sdf_mx) * 0.5;
+            float gradSDF_v = (sdf_py - sdf_my) * 0.5;
+
+            // Scale from SDF-tex pixels to image pixels
+            float scaleU = _CameraTexSize.x / float(_SDFTexSize.x);
+            float scaleV = _CameraTexSize.y / float(_SDFTexSize.y);
+            gradSDF_u *= scaleU;
+            gradSDF_v *= scaleV;
+
+            // ── Build 2×7 projection Jacobian ──────────────────
+            float x = cCam.x; float y = cCam.y; float z = cCam.z;
+            float z2 = z * z;
+            float fx = _CameraIntrinsics.x;
+            float fy = _CameraIntrinsics.y;
+
+            float Jpi_00 =  fx / z; float Jpi_01 =  0.0;   float Jpi_02 = -fx * x / z2;
+            float Jpi_10 =  0.0;    float Jpi_11 = -fy / z; float Jpi_12 =  fy * y / z2;
+
+            float Jrow0[7], Jrow1[7];
+            Jrow0[0] = Jpi_00; Jrow0[1] = Jpi_01; Jrow0[2] = Jpi_02;
+            Jrow1[0] = Jpi_10; Jrow1[1] = Jpi_11; Jrow1[2] = Jpi_12;
+
+            Jrow0[3] = Jpi_01 * (-z) + Jpi_02 * y;
+            Jrow1[3] = Jpi_11 * (-z) + Jpi_12 * y;
+            Jrow0[4] = Jpi_00 * z + Jpi_02 * (-x);
+            Jrow1[4] = Jpi_10 * z + Jpi_12 * (-x);
+            Jrow0[5] = Jpi_00 * (-y) + Jpi_01 * x;
+            Jrow1[5] = Jpi_10 * (-y) + Jpi_11 * x;
+
+            if (_ContourGroups[m] == 1)
+            {
+                float3 rotatedRel = RotateByAngleAxis(
+                    _ContourSamples3D[m] - _HingeLocalPivot, hingeAxis, _HingeAngle);
+                float3 dP_dtheta_local = cross(hingeAxis, rotatedRel);
+                float3 dP_dtheta_cam   = mul(R_co, dP_dtheta_local);
+                Jrow0[6] = Jpi_00 * dP_dtheta_cam.x + Jpi_01 * dP_dtheta_cam.y + Jpi_02 * dP_dtheta_cam.z;
+                Jrow1[6] = Jpi_10 * dP_dtheta_cam.x + Jpi_11 * dP_dtheta_cam.y + Jpi_12 * dP_dtheta_cam.z;
+            }
+            else
+            {
+                Jrow0[6] = 0.0;
+                Jrow1[6] = 0.0;
+            }
+
+            // ── Build 1×7 SDF Jacobian ─────────────────────
+            float Jsdf[7];
+            for (uint i = 0; i < 7; i++)
+                Jsdf[i] = gradSDF_u * Jrow0[i] + gradSDF_v * Jrow1[i];
+
+            // ── Accumulate ──────────────────────────────────
+            float r = sdfVal;
+            localContourSumSq += r * r;
+            localLoss += 0.5 * wc * r * r;
+            localContourValid++;
+
+            for (uint i = 0; i < 7; i++)
+            {
+                localG[i] += Jsdf[i] * r * wc;
+                for (uint j = i; j < 7; j++)
+                {
+                    float hij = Jsdf[i] * Jsdf[j] * wc;
+                    uint idx = PackHIdx(i, j);
+                    localH[idx] += hij;
+                }
+            }
+        }
+    }
+
+    // ── 4. Write local accumulators to groupshared ─────────
+    WriteLocalToGS(gtid, localH, localG);
+    gs_loss[gtid]            = localLoss;
+    gs_baseInliers[gtid]     = localBaseInliers;
+    gs_forearmInliers[gtid]  = localForearmInliers;
+    gs_contourValid[gtid]    = localContourValid;
+    gs_contourSumSq[gtid]    = localContourSumSq;
+
+    GroupMemoryBarrierWithGroupSync();
+
+    // ── 5. Tree reduction (64 → 32 → 16 → 8 → 4 → 2 → 1) ──
+    [unroll]
+    for (uint s = THREAD_COUNT / 2; s > 0; s >>= 1)
+    {
+        if (gtid < s)
+        {
+            uint src = gtid + s;
+            uint baseH = gtid * 28;
+            uint srcH  = src * 28;
+            [unroll] for (uint i = 0; i < 28; i++) gs_H[baseH + i] += gs_H[srcH + i];
+
+            uint baseG = gtid * 7;
+            uint srcG  = src * 7;
+            [unroll] for (uint i = 0; i < 7;  i++) gs_g[baseG + i] += gs_g[srcG + i];
+
+            gs_loss[gtid]          += gs_loss[src];
+            gs_baseInliers[gtid]    += gs_baseInliers[src];
+            gs_forearmInliers[gtid] += gs_forearmInliers[src];
+            gs_contourValid[gtid]   += gs_contourValid[src];
+            gs_contourSumSq[gtid]   += gs_contourSumSq[src];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    // ── 6. Lane 0 writes output ────────────────────────────
+    if (gtid == 0)
+    {
+        // Normalize by total contributors
+        int totalKP      = max(gs_baseInliers[0] + gs_forearmInliers[0], 0);
+        int totalContrib  = totalKP + gs_contourValid[0];
+        float invN = (totalContrib > 0) ? (1.0 / float(totalContrib)) : 1.0;
+
+        // Apply inlier gating for base/hinge (zero out if insufficient)
+        float baseHGate  = (gs_baseInliers[0] >= _MinBaseInliers) ? 1.0 : 0.0;
+        float frHGate    = (gs_forearmInliers[0] >= _MinForearmInliers) ? 1.0 : 0.0;
+
+        // Write output
+        [unroll]
+        for (uint i = 0; i < 28; i++)
+        {
+            float val = gs_H[i] * invN;
+
+            // Zero out H rows/cols 0-5 if base inliers too low
+            // Zero out H row/col 6 if forearm inliers too low
+            // Determine which row/col this element belongs to:
+            uint r, c;
+            if (i <= 6)       { r = 0; c = i; }
+            else if (i <= 12) { r = 1; c = i - 7  + 1; }
+            else if (i <= 17) { r = 2; c = i - 13 + 2; }
+            else if (i <= 21) { r = 3; c = i - 18 + 3; }
+            else if (i <= 24) { r = 4; c = i - 22 + 4; }
+            else if (i <= 26) { r = 5; c = i - 25 + 5; }
+            else              { r = 6; c = 6; }
+
+            if ((r < 6 || c < 6) && baseHGate == 0.0)
+                val = (r == c) ? 100.0 : 0.0; // strong damping on diagonal
+            if ((r == 6 || c == 6) && frHGate == 0.0 && !(r == 6 && c == 6))
+                val = 0.0;
+            if (r == 6 && c == 6 && frHGate == 0.0)
+                val = max(val, 100.0);
+
+            _Output[i] = val;
+        }
+
+        [unroll]
+        for (uint i = 0; i < 7; i++)
+        {
+            float gi = gs_g[i] * invN;
+            if (i < 6 && baseHGate == 0.0) gi = 0.0;
+            if (i == 6 && frHGate == 0.0) gi = 0.0;
+            _Output[28 + i] = gi;
+        }
+
+        _Output[35] = gs_loss[0] * invN;
+        _Output[36] = float(gs_baseInliers[0]);
+        _Output[37] = float(gs_forearmInliers[0]);
+        _Output[38] = float(gs_contourValid[0]);
+        _Output[39] = gs_contourSumSq[0];
+    }
+}
