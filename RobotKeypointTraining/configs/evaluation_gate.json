@@ -1,7 +1,7 @@
 {
-  "protocol_version": "gate-v001",
+  "protocol_version": "gate-v002",
   "real_holdout_pck5": 0.9,
   "synthetic_val_pck5": 0.85,
   "min_keypoint_peak": 0.15,
-  "holdout_seed": 1337
+  "notes": "gate-v002 (2026-10-12): same thresholds as gate-v001, but PCK, pixel error and keypoint peaks are computed over visible keypoints only (hidden keypoints have an all-zero target whose soft-argmax is the image centre). evaluate.py also reports the gate-v001-style number as pck5_all_keypoints_legacy for comparison with older runs."
 }

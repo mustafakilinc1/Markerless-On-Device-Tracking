@@ -152,3 +152,6 @@ desktop.ini
 **/Assets/XR/Temp.meta
 **/Assets/CompositionLayers/UserSettings/
 **/Assets/CompositionLayers/UserSettings.meta
+
+# The rebuilt qinfer native library is distributed on purpose
+!Unity MR Neuro Exam Project/Assets/Plugins/Android/arm64-v8a/libqinfer_unity.so

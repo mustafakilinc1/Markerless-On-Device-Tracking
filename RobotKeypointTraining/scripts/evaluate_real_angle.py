@@ -91,11 +91,8 @@ def load_angle_model(weights: Path, num_keypoints: int):
     # Build the head the checkpoint was actually trained with, so pre-existing
     # pooled-head runs (synth_007 / synth_009 / ft_010) can be re-scored under this
     # protocol and compared against coordinate-head runs on the same axis.
-    model = KeypointHeatmapNet(num_keypoints=num_keypoints, base_channels=32,
-                               predict_angle=True,
-                               coordinate_angle_head=(kind == "coordinate")).to(DEVICE)
-    load_inference_weights(model, state)
-    model.eval()
+    import training_common as tc
+    model = tc.load_for_export(state, num_keypoints).to(DEVICE)
     print(f"  angle head: {kind}")
     return model, kind
 
@@ -128,11 +125,10 @@ def predict_angles(model, loader):
     """Return (pred_deg, true_deg) over the loader, in label degrees."""
     preds, trues = [], []
     for batch in loader:
-        imgs, _hms, angle_norm = batch[0], batch[1], batch[-1]
-        imgs = imgs.to(DEVICE)
-        _out, angle = model(imgs)
-        preds.append(angle.squeeze(-1).float().cpu().numpy() * 180.0)
-        trues.append(angle_norm.float().numpy() * 180.0)
+        view = batch["view"].to(DEVICE) if batch["view"].shape[-1] else None
+        out = model.forward_all(batch["image"].to(DEVICE), view)
+        preds.append(out["angle"].squeeze(-1).float().cpu().numpy() * 180.0)
+        trues.append(batch["angle"].float().numpy() * 180.0)
     if not preds:
         return np.empty(0), np.empty(0)
     return np.concatenate(preds), np.concatenate(trues)
@@ -293,7 +289,7 @@ def main():
 
     def build(split):
         ds = RealCropDataset(real_dir, split=split, test_frac=args.test_frac,
-                             augment=False, return_angle=True)
+                             augment=False, return_dict=True, view_dim=model.view_dim)
         # Keep only frames with usable BLE truth. Filtering the stem list is enough:
         # __getitem__ indexes straight into it.
         ds.samples = [s for s in ds.samples if s in truth]

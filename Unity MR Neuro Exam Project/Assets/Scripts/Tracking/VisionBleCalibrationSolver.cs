@@ -118,6 +118,8 @@ public class VisionCalibrationProfile
     public float ble_offset_baseline;
     public float ble_manual_nudge_deg;
     public int ble_revision;
+    public string ble_mapping_source = "";      // "vision_sweep" or "range_sweep" (which BLE mapping this fit was judged against)
+    public string ble_sweep_saved_utc = "";     // savedUtc of the vision sweep calibration when ble_mapping_source is vision_sweep
     public float model_min_limit;
     public float model_max_limit;
     public string crop_policy_version = "";
@@ -128,9 +130,69 @@ public class VisionCalibrationProfile
     public float stage2_p95_abs_deg;
     public float stage2_max_gap_sec;
     public float stage2_ratio;
+    /// <summary>Delay (s) at which the vision-only fused angle best matches BLE; the solo
+    /// residuals above are scored at this delay.</summary>
+    public float stage2_lag_sec;
+    /// <summary>Solo median residual scored at zero delay (what the old check reported).</summary>
+    public float stage2_median_abs_unaligned_deg;
     public float stage2_final_hinge_covariance;
     public float stage2_final_kalman_gain;
     public string stage2_verdict = "";
+
+    // ── Angle-dependent correction (piecewise-linear curve) ──
+    // When curve_applied, the corrected angle is raw + interp(curve_correction_deg at
+    // curve_knots_raw_deg) and gain/bias are stored as 1/0 for display only. Knots are on
+    // the RAW vision angle (the only thing known at runtime), every curve_knot_spacing_deg.
+    public bool curve_applied;
+    public float curve_knot_spacing_deg;
+    public float[] curve_knots_raw_deg = new float[0];
+    public float[] curve_correction_deg = new float[0];
+    public int[] curve_knot_support = new int[0];
+    public float curve_raw_min_deg;
+    public float curve_raw_max_deg;
+    public float curve_min_local_gain;
+    public float curve_max_local_gain;
+    public float curve_global_gain;
+    /// <summary>Holdout median |error| of each candidate, so the choice can be audited.</summary>
+    public float affine_holdout_median_abs = float.NaN;
+    public float curve_holdout_median_abs = float.NaN;
+    public string curve_rejection_reason = "";
+
+    /// <summary>The correction this profile applies to a raw direct-model angle.</summary>
+    public float Correct(float rawDeg) => VisionAngleCorrection.Apply(
+        rawDeg, gain, bias, curve_applied ? curve_knots_raw_deg : null, curve_correction_deg);
+}
+
+/// <summary>
+/// Shared by the solver (scoring) and HingeAngleEstimator (runtime) so both apply exactly the
+/// same correction. With a curve: raw + piecewise-linear correction, held constant beyond the
+/// end knots. Without: the affine raw * gain + bias.
+/// </summary>
+public static class VisionAngleCorrection
+{
+    public static bool HasCurve(float[] knots, float[] corrections) =>
+        knots != null && corrections != null && knots.Length >= 2 && knots.Length == corrections.Length;
+
+    public static float Apply(float raw, float gain, float bias, float[] knots, float[] corrections)
+    {
+        if (!HasCurve(knots, corrections)) return raw * gain + bias;
+        return raw + Interpolate(knots, corrections, raw);
+    }
+
+    public static float Interpolate(float[] knots, float[] values, float x)
+    {
+        int last = knots.Length - 1;
+        if (x <= knots[0]) return values[0];
+        if (x >= knots[last]) return values[last];
+        int lo = 0, hi = last;
+        while (hi - lo > 1)
+        {
+            int mid = (lo + hi) >> 1;
+            if (knots[mid] <= x) lo = mid; else hi = mid;
+        }
+        float t = (x - knots[lo]) / Mathf.Max(1e-6f, knots[hi] - knots[lo]);
+        return Mathf.Lerp(values[lo], values[hi], t);
+    }
 }
 
 public struct VisionBleSample
@@ -147,6 +209,8 @@ public struct VisionCalibrationObservation
     public float CaptureTimestamp;
     public float EmitTimestamp;
     public float RawAngleDeg;
+    /// <summary>Estimator output; NaN for legacy recordings without actual output.</summary>
+    public float EmittedAngleDeg;
     public float RawConfidence;
     public float ScaledConfidence;
     public float KeypointDisagreementPx;
@@ -159,6 +223,10 @@ public struct VisionCalibrationObservation
     public bool WasClamped;
     public RectInt CropRect;
     public FrameTrust Trust;
+    /// <summary>Recorded for offline scoring of the sigma gate; not used by the solver.</summary>
+    public float ModelAngleSigmaDeg;
+    /// <summary>Recorded for offline scoring of a presence gate; not used by the solver.</summary>
+    public Vector3 KeypointPresence;
 }
 
 public struct VisionCalibrationPairedSample
@@ -190,7 +258,9 @@ public class VisionCalibrationSettings
     public float tauMaxSec = 0.30f;
     public float tauStepSec = 0.005f;
     public float tauMinObjectiveDepth = 0.15f;
-    public float interpolationGapSec = 0.05f;
+    // Max spacing of the two BLE samples bracketing a vision frame. TTJOINT arrives at ~18 Hz
+    // (p50 55 ms, p95 ~105 ms): at 0.05 only 22% of frames paired and every run failed TooFewSamples.
+    public float interpolationGapSec = 0.15f;
     public float physicalRangePaddingDeg = 5f;
     public float physicalMinDeg = -140f;
     public float physicalMaxDeg = 0f;
@@ -204,6 +274,54 @@ public class VisionCalibrationSettings
     public int minimumDirectionSamples = 25;
     public float minimumRateP90DegPerSec = 60f;
     public float minimumDirectShare = 0.95f;
+
+    // Angle-dependent curve. A single gain/bias cannot follow an error that changes sign
+    // across the range (synth_014: ~12 deg over-flexed near extension, ~19 deg under-flexed
+    // at -90, ~0 at -50); a correction per 10 deg of raw angle can.
+    public bool curveEnabled = true;
+    public float curveKnotSpacingDeg = 10f;
+    /// <summary>Second-difference smoothing, relative to the data per knot. Higher = stiffer.</summary>
+    public float curveSmoothness = 0.02f;
+    public float curveMaxCorrectionDeg = 35f;
+    /// <summary>Local d(corrected)/d(raw) limits: the corrected angle must keep rising with raw.</summary>
+    public float curveMinLocalGain = 0.4f;
+    public float curveMaxLocalGain = 2.5f;
+    /// <summary>Overall slope across the swept range. Keeps the curve from "fixing" a uniform
+    /// scale error, which is what a wrong BLE range calibration looks like.</summary>
+    public float curveMinGlobalGain = 0.75f;
+    public float curveMaxGlobalGain = 1.33f;
+    /// <summary>When the linear fit is acceptable, the curve must beat its holdout median by
+    /// this fraction to be preferred (keeps the simpler model when they tie).</summary>
+    public float curvePreferenceMargin = 0.15f;
+    /// <summary>Knots with fewer fit samples than this are not trusted: beyond the outermost
+    /// supported knot the correction is held constant instead of extrapolated by smoothing.</summary>
+    public int curveMinKnotSupport = 10;
+    /// <summary>Keep BLE samples flagged clamped when their unclamped value is still within
+    /// physicalRangePaddingDeg of the limit. At a hard stop sensor noise pushes about half the
+    /// readings past the limit; dropping them all starved exactly the end of the range where
+    /// synth_014's error is largest (extension). Beyond the padding is genuine saturation.</summary>
+    public bool includeSoftClampedBle = true;
+    /// <summary>
+    /// Fit and score only observations the runtime would show: drop the ones the estimator
+    /// rejected for a model-quality reason (kp/peak mismatch, out-of-distribution crop, sigma,
+    /// low confidence, untrusted base). The correction is only ever applied to frames that pass
+    /// those gates. On the 10/24 device runs about a quarter of observations were such
+    /// rejects, mostly 30–60° flips near full extension, and fitting them bent the curve
+    /// non-monotonic and diluted the holdout improvement below 20%. Range rejections are
+    /// kept, because the range test runs on the corrected angle.
+    /// </summary>
+    public bool fitGatePassingOnly = true;
+    /// <summary>
+    /// Reject a sweep whose motion is too slow to identify latency (the old ArmTooStill
+    /// rule). Off: a slow sweep is fitted at tau = 0 instead, exactly as when the latency
+    /// search finds no clear minimum, and the holdout tests still decide acceptance. The
+    /// 10/24 slow run (median 25°/s) was rejected by this rule although its gate-passing
+    /// affine fit improved holdout error by 39%.
+    /// </summary>
+    public bool rejectSlowSweeps = false;
+    /// <summary>For a slow sweep, a sample counts toward the both-directions rule when BLE
+    /// moves faster than this (the fast path keeps 30°/s).</summary>
+    public float slowSweepDirectionRateDegPerSec = 10f;
 }
 
 public sealed class VisionCalibrationSolveResult
@@ -223,6 +341,28 @@ public static class VisionBleCalibrationSolver
     private const float HuberFitDelta = 1.345f;
     private const float Epsilon = 1e-6f;
 
+    /// <summary>
+    /// True when the estimator rejected the observation because the network's output itself is
+    /// untrustworthy, independent of any calibration. Range rejections are not included: the
+    /// range test runs on the corrected angle, so a new correction can change it.
+    /// </summary>
+    public static bool IsModelQualityRejection(HingeAngleEstimator.RejectReason reason)
+    {
+        switch (reason)
+        {
+            case HingeAngleEstimator.RejectReason.AngleKeypointMismatch:
+            case HingeAngleEstimator.RejectReason.CropOutOfDistribution:
+            case HingeAngleEstimator.RejectReason.HighModelAngleSigma:
+            case HingeAngleEstimator.RejectReason.NonArcCrop:
+            case HingeAngleEstimator.RejectReason.DirectModelLowConfidence:
+            case HingeAngleEstimator.RejectReason.DirectModelUnavailable:
+            case HingeAngleEstimator.RejectReason.BasePoseUntrusted:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private struct AffineFit
     {
         public float Gain;
@@ -238,6 +378,8 @@ public static class VisionBleCalibrationSolver
     private struct SegmentMetrics
     {
         public int Count, FastCount, PositiveCount, NegativeCount;
+        /// <summary>Direction counts at the slow-sweep threshold (|rate| above slowSweepDirectionRateDegPerSec).</summary>
+        public int SlowPositiveCount, SlowNegativeCount;
         public float BleSpan, VisionSpan, RateP90;
         public float BiasIdentity, BiasFitted, MedianIdentity, MedianFitted;
         public float RmseIdentity, RmseFitted, P95Identity, P95Fitted;
@@ -269,7 +411,7 @@ public static class VisionBleCalibrationSolver
         {
             if (observations[i].CaptureTimestamp > end) continue;
             eligible++;
-            if (observations[i].Source == HingeObservationSource.DirectModel) direct++;
+            if (observations[i].Source.CarriesNetworkAngle()) direct++;
         }
         result.Profile.direct_model_share = eligible > 0 ? (float)direct / eligible : 0f;
         if (result.Profile.direct_model_share < settings.minimumDirectShare)
@@ -293,12 +435,17 @@ public static class VisionBleCalibrationSolver
             return Reject(result, VisionCalibrationRejectReason.TooFewSamples,
                 "No BLE/vision pairs survived interpolation and clamp guards.");
         float fixedScale = RobustScaleIdentity(x, y, zeroCount, scratch);
+        // A slow sweep cannot identify latency, but it still measures the angle error, and
+        // with less motion blur and lag. Unless slow sweeps are rejected outright, skip the
+        // latency search and fit at tau = 0, the same outcome as an unidentifiable search.
+        bool slowSweep = IsSlowSweep(rates, zeroCount, settings);
+        bool skipTauSearch = slowSweep && !settings.rejectSlowSweeps;
 
         float bestObjective = float.PositiveInfinity;
         float objectiveAtZero = float.PositiveInfinity;
         float bestTau = 0f;
         AffineFit bestFit = default;
-        for (int node = 0; node < tauNodes; node++)
+        for (int node = 0; node < tauNodes && !skipTauSearch; node++)
         {
             float tau = settings.tauMinSec + node * settings.tauStepSec;
             result.TauSeconds[node] = tau;
@@ -324,7 +471,7 @@ public static class VisionBleCalibrationSolver
         float depth = objectiveAtZero > Epsilon && IsFinite(objectiveAtZero)
             ? (objectiveAtZero - bestObjective) / objectiveAtZero : 0f;
         result.Profile.tau_objective_depth = depth;
-        if (depth < settings.tauMinObjectiveDepth)
+        if (skipTauSearch || depth < settings.tauMinObjectiveDepth)
         {
             bestTau = 0f;
             result.Profile.tau_unidentifiable = true;
@@ -366,45 +513,192 @@ public static class VisionBleCalibrationSolver
         CopyMetrics(result.Profile, holdoutMetrics, true);
 
         VisionCalibrationRejectReason adequacy = CheckAdequacy(
-            fitMetrics, holdoutMetrics, settings);
+            fitMetrics, holdoutMetrics, settings, skipTauSearch);
         if (adequacy != VisionCalibrationRejectReason.None)
             return Reject(result, adequacy, MessageFor(adequacy));
-
-        if (bestFit.Gain <= 0f)
-            return Reject(result, VisionCalibrationRejectReason.NegativeGain,
-                "Negative gain: press Flip Direction, then re-run.");
-        if (Mathf.Abs(bestFit.Gain - 1f) > 0.25f)
-            return Reject(result, VisionCalibrationRejectReason.ImplausibleGain,
-                "Gain is implausible; check Flip Direction and repeat the full sweep.");
-        if (Mathf.Abs(bestFit.Bias) > 20f)
-            return Reject(result, VisionCalibrationRejectReason.ImplausibleBias,
-                "Bias exceeds 20°; redo BLE alignment and repeat.");
         if (Mathf.Abs(bestTau) > 0.3001f)
             return Reject(result, VisionCalibrationRejectReason.ImplausibleLatency,
                 "Timing offset exceeded the supported ±300 ms range.");
-        if (Mathf.Abs(bestFit.TheilGain - bestFit.HuberGain) > 0.05f
-            || Mathf.Abs(bestFit.TheilBias - bestFit.HuberBias) > 3f)
-            return Reject(result, VisionCalibrationRejectReason.EstimatorDisagreement,
-                "Robust estimators disagreed; repeat with smooth bidirectional motion.");
 
-        ComputeResidualNoise(result.Profile, observations, result.PairedSamples,
-            finalCount, bestFit.Gain, bestFit.Bias, settings, scratch);
-        if (result.Profile.inlier_count < settings.minimumInliers)
-            return Reject(result, VisionCalibrationRejectReason.ResidualTooHigh,
-                "Too few robust inliers remained after fitting.");
-        if (result.Profile.noise_std_deg > 45f)
-            return Reject(result, VisionCalibrationRejectReason.ResidualTooHigh,
-                "Residual noise was outside the usable 1.5°–45° range.");
-
-        result.Profile.blocked_cv_gain_spread = BlockedCvSpread(observations,
-            result.PairedSamples, finalCount, scratch);
-        VisionCalibrationRejectReason holdoutFailure = CheckHoldout(holdoutMetrics);
-        if (holdoutFailure != VisionCalibrationRejectReason.None)
+        // ── Candidate 1: linear (gain/bias), exactly the original acceptance rules ──
+        VisionCalibrationRejectReason affineReason = VisionCalibrationRejectReason.None;
+        string affineMessage = "";
+        bool affineTauOnly = false;
+        float affineHoldoutMedian = holdoutMetrics.MedianFitted;
+        if (bestFit.Gain <= 0f)
         {
-            SegmentMetrics tauOnly = EvaluateSegment(observations, result.PairedSamples,
-                finalCount, true, 1f, 0f, settings);
-            if (!Mathf.Approximately(bestTau, 0f)
-                && CheckHoldout(tauOnly) == VisionCalibrationRejectReason.None)
+            affineReason = VisionCalibrationRejectReason.NegativeGain;
+            affineMessage = "Negative gain: press Flip Direction, then re-run.";
+        }
+        else if (Mathf.Abs(bestFit.Gain - 1f) > 0.25f)
+        {
+            affineReason = VisionCalibrationRejectReason.ImplausibleGain;
+            affineMessage = $"Gain {bestFit.Gain:F2} is outside 1±0.25.";
+        }
+        else if (Mathf.Abs(bestFit.Bias) > 20f)
+        {
+            affineReason = VisionCalibrationRejectReason.ImplausibleBias;
+            affineMessage = "Bias exceeds 20°; redo BLE alignment and repeat.";
+        }
+        else if (Mathf.Abs(bestFit.TheilGain - bestFit.HuberGain) > 0.05f
+            || Mathf.Abs(bestFit.TheilBias - bestFit.HuberBias) > 3f)
+        {
+            affineReason = VisionCalibrationRejectReason.EstimatorDisagreement;
+            affineMessage = "Robust estimators disagreed; repeat with smooth bidirectional motion.";
+        }
+        else
+        {
+            ComputeResidualNoise(result.Profile, observations, result.PairedSamples,
+                finalCount, r => bestFit.Gain * r + bestFit.Bias, settings, scratch);
+            if (result.Profile.inlier_count < settings.minimumInliers)
+            {
+                affineReason = VisionCalibrationRejectReason.ResidualTooHigh;
+                affineMessage = "Too few robust inliers remained after fitting.";
+            }
+            else if (result.Profile.noise_std_deg > 45f)
+            {
+                affineReason = VisionCalibrationRejectReason.ResidualTooHigh;
+                affineMessage = "Residual noise was outside the usable 1.5°–45° range.";
+            }
+            else
+            {
+                VisionCalibrationRejectReason holdoutFailure = CheckHoldout(holdoutMetrics);
+                if (holdoutFailure != VisionCalibrationRejectReason.None)
+                {
+                    SegmentMetrics tauOnly = EvaluateSegment(observations, result.PairedSamples,
+                        finalCount, true, r => r, settings);
+                    if (!Mathf.Approximately(bestTau, 0f)
+                        && CheckHoldout(tauOnly) == VisionCalibrationRejectReason.None)
+                    {
+                        affineTauOnly = true;
+                        affineHoldoutMedian = tauOnly.MedianFitted;
+                    }
+                    else
+                    {
+                        affineReason = holdoutFailure;
+                        affineMessage = MessageFor(holdoutFailure);
+                    }
+                }
+            }
+        }
+        bool affineOk = affineReason == VisionCalibrationRejectReason.None;
+        result.Profile.affine_holdout_median_abs = affineHoldoutMedian;
+
+        // ── Candidate 2: angle-dependent curve (knot every curveKnotSpacingDeg) ──
+        bool curveOk = false;
+        CurveFit curve = default;
+        SegmentMetrics curveFitMetrics = default, curveHoldoutMetrics = default;
+        string curveMessage = "";
+        VisionCalibrationPairedSample[] curvePaired = result.PairedSamples;
+        int curveCount = finalCount;
+        float curveTau = bestTau, curveDepth = result.Profile.tau_objective_depth;
+        bool curveTauUnidentifiable = result.Profile.tau_unidentifiable;
+        if (settings.curveEnabled && bestFit.Gain > 0f)
+        {
+            // The linear tau search scores delays with a straight line; under a curved error
+            // its residual is dominated by the curvature and the delay looks unidentifiable
+            // (it fell back to 0 with a true 45 ms). Search the delay with the curve itself.
+            if (skipTauSearch)
+            {
+                curveTau = 0f; curveDepth = 0f; curveTauUnidentifiable = true;
+            }
+            else
+            {
+                curveTau = SearchCurveTau(observations, observationCount, bleSamples, bleCount,
+                    settings, fixedScale, x, y, rates, obsIndices, out curveDepth, out curveTauUnidentifiable);
+            }
+            if (!Mathf.Approximately(curveTau, bestTau))
+            {
+                curvePaired = new VisionCalibrationPairedSample[observationCount];
+                curveCount = BuildPairs(observations, observationCount, bleSamples, bleCount,
+                    settings, curveTau, true, x, y, rates, obsIndices, curvePaired);
+            }
+            curve = FitCurve(observations, curvePaired, curveCount, settings);
+            curveMessage = ValidateCurve(curve, settings);
+            if (curve.Valid)
+            {
+                // Kept for auditing even when the curve is rejected; nothing applies a curve
+                // unless curve_applied is set below.
+                result.Profile.curve_knot_spacing_deg = settings.curveKnotSpacingDeg;
+                result.Profile.curve_knots_raw_deg = curve.Knots;
+                result.Profile.curve_correction_deg = curve.Corrections;
+                result.Profile.curve_knot_support = curve.Support;
+                result.Profile.curve_raw_min_deg = curve.RawMin;
+                result.Profile.curve_raw_max_deg = curve.RawMax;
+                result.Profile.curve_min_local_gain = curve.MinLocalGain;
+                result.Profile.curve_max_local_gain = curve.MaxLocalGain;
+                result.Profile.curve_global_gain = curve.GlobalGain;
+            }
+            if (string.IsNullOrEmpty(curveMessage))
+            {
+                Func<float, float> curveMap = r => VisionAngleCorrection.Apply(r, 1f, 0f,
+                    curve.Knots, curve.Corrections);
+                curveFitMetrics = EvaluateSegment(observations, curvePaired,
+                    curveCount, false, curveMap, settings);
+                curveHoldoutMetrics = EvaluateSegment(observations, curvePaired,
+                    curveCount, true, curveMap, settings);
+                VisionCalibrationRejectReason curveHoldout = CheckHoldout(curveHoldoutMetrics);
+                if (curveHoldout == VisionCalibrationRejectReason.None) curveOk = true;
+                else curveMessage = MessageFor(curveHoldout);
+            }
+            result.Profile.curve_holdout_median_abs = curveHoldoutMetrics.Count > 0
+                ? curveHoldoutMetrics.MedianFitted : float.NaN;
+            result.Profile.curve_rejection_reason = curveMessage;
+        }
+
+        bool preferCurve = curveOk && (!affineOk
+            || curveHoldoutMetrics.MedianFitted
+                < affineHoldoutMedian * (1f - settings.curvePreferenceMargin));
+        if (preferCurve)
+        {
+            // Re-score the profile with the curve so every stored metric describes what is applied.
+            var noiseProbe = new VisionCalibrationProfile();
+            ComputeResidualNoise(noiseProbe, observations, curvePaired, curveCount,
+                r => VisionAngleCorrection.Apply(r, 1f, 0f, curve.Knots, curve.Corrections),
+                settings, scratch);
+            if (noiseProbe.inlier_count >= settings.minimumInliers && noiseProbe.noise_std_deg <= 45f)
+            {
+                CopyMetrics(result.Profile, curveFitMetrics, false);
+                CopyMetrics(result.Profile, curveHoldoutMetrics, true);
+                CopyNoise(result.Profile, noiseProbe);
+                result.Profile.gain = 1f;
+                result.Profile.bias = 0f;
+                result.PairedSamples = curvePaired;
+                result.PairedSampleCount = curveCount;
+                result.Profile.latency_offset_sec = curveTau;
+                result.Profile.tau_objective_depth = curveDepth;
+                result.Profile.tau_unidentifiable = curveTauUnidentifiable;
+                int curveFitN = 0, curveHoldN = 0;
+                for (int i = 0; i < curveCount; i++) { if (curvePaired[i].Holdout) curveHoldN++; else curveFitN++; }
+                result.Profile.fit_sample_count = curveFitN;
+                result.Profile.holdout_sample_count = curveHoldN;
+                result.Profile.curve_applied = true;
+                result.Profile.curve_knot_spacing_deg = settings.curveKnotSpacingDeg;
+                result.Profile.curve_knots_raw_deg = curve.Knots;
+                result.Profile.curve_correction_deg = curve.Corrections;
+                result.Profile.curve_knot_support = curve.Support;
+                result.Profile.curve_raw_min_deg = curve.RawMin;
+                result.Profile.curve_raw_max_deg = curve.RawMax;
+                result.Profile.curve_min_local_gain = curve.MinLocalGain;
+                result.Profile.curve_max_local_gain = curve.MaxLocalGain;
+                result.Profile.curve_global_gain = curve.GlobalGain;
+                result.Profile.accepted = true;
+                result.Profile.verdict = "accepted_curve";
+                result.Profile.rejection_reason = affineOk ? "" : "Linear fit rejected: " + affineMessage;
+                result.Profile.created_at_utc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+                result.RejectReason = VisionCalibrationRejectReason.None;
+                return result;
+            }
+            curveOk = false;
+            curveMessage = "Curve residuals too noisy.";
+            result.Profile.curve_rejection_reason = curveMessage;
+        }
+
+        if (affineOk)
+        {
+            result.Profile.blocked_cv_gain_spread = BlockedCvSpread(observations,
+                result.PairedSamples, finalCount, scratch);
+            if (affineTauOnly)
             {
                 result.Profile.tau_only = true;
                 result.Profile.gain = 1f;
@@ -414,15 +708,267 @@ public static class VisionBleCalibrationSolver
                 result.Profile.rejection_reason = "Affine package rejected; timing-only correction passed holdout.";
                 return result;
             }
-            return Reject(result, holdoutFailure, MessageFor(holdoutFailure));
+            result.Profile.accepted = true;
+            result.Profile.verdict = "accepted";
+            result.Profile.rejection_reason = "";
+            result.Profile.created_at_utc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+            result.RejectReason = VisionCalibrationRejectReason.None;
+            return result;
         }
 
-        result.Profile.accepted = true;
-        result.Profile.verdict = "accepted";
-        result.Profile.rejection_reason = "";
-        result.Profile.created_at_utc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
-        result.RejectReason = VisionCalibrationRejectReason.None;
-        return result;
+        string message = affineMessage;
+        if (settings.curveEnabled && bestFit.Gain > 0f && !string.IsNullOrEmpty(curveMessage))
+            message += $" Angle curve: {curveMessage}";
+        return Reject(result, affineReason, message);
+    }
+
+    // ── Angle-dependent curve ─────────────────────────────────────────────────
+
+    private struct CurveFit
+    {
+        public float[] Knots, Corrections;
+        public int[] Support;
+        public float RawMin, RawMax, MinLocalGain, MaxLocalGain, GlobalGain, MaxAbsCorrection;
+        public bool Valid;
+    }
+
+    /// <summary>
+    /// Robust (Huber IRLS) least squares for a piecewise-linear correction d(raw) = BLE - raw
+    /// with hat basis functions on knots every curveKnotSpacingDeg, plus a second-difference
+    /// smoothness penalty. Fit samples only; the holdout stays untouched for the accept test.
+    /// Knots outside the swept raw range hold the edge value (constant extrapolation).
+    /// </summary>
+    private static CurveFit FitCurve(VisionCalibrationObservation[] observations,
+        VisionCalibrationPairedSample[] paired, int count, VisionCalibrationSettings settings)
+    {
+        int n = 0;
+        for (int i = 0; i < count; i++) if (!paired[i].Holdout) n++;
+        var x = new float[n]; var d = new float[n];
+        int w = 0;
+        for (int i = 0; i < count; i++)
+        {
+            if (paired[i].Holdout) continue;
+            float raw = observations[paired[i].ObservationIndex].RawAngleDeg;
+            x[w] = raw;
+            d[w] = paired[i].BleModelUnclampedDeg - raw;
+            w++;
+        }
+        return FitCurveArrays(x, d, n, settings);
+    }
+
+    /// <summary>Core curve fit on raw angles x and corrections d = BLE - raw.</summary>
+    private static CurveFit FitCurveArrays(float[] x, float[] d, int n, VisionCalibrationSettings settings)
+    {
+        float spacing = Mathf.Max(2f, settings.curveKnotSpacingDeg);
+        float lo = Mathf.Floor((settings.physicalMinDeg - settings.physicalRangePaddingDeg - spacing) / spacing) * spacing;
+        float hi = Mathf.Ceil((settings.physicalMaxDeg + settings.physicalRangePaddingDeg + spacing) / spacing) * spacing;
+        int k = Mathf.RoundToInt((hi - lo) / spacing) + 1;
+        var knots = new float[k];
+        for (int j = 0; j < k; j++) knots[j] = lo + j * spacing;
+        var fit = new CurveFit { Knots = knots, Corrections = new float[k], Support = new int[k] };
+        if (n < k) return fit;
+
+        var sorted = (float[])x.Clone();
+        Array.Sort(sorted);
+        fit.RawMin = QuantileSorted(sorted, n, 0.01f);
+        fit.RawMax = QuantileSorted(sorted, n, 0.99f);
+
+        var seg = new int[n]; var u = new float[n];
+        for (int i = 0; i < n; i++)
+        {
+            float t = (Mathf.Clamp(x[i], knots[0], knots[k - 1]) - lo) / spacing;
+            int s0 = Mathf.Clamp(Mathf.FloorToInt(t), 0, k - 2);
+            seg[i] = s0;
+            u[i] = Mathf.Clamp01(t - s0);
+            if (u[i] < 0.75f) fit.Support[s0]++;
+            if (u[i] > 0.25f) fit.Support[s0 + 1]++;
+        }
+
+        double lambda = Mathf.Max(0f, settings.curveSmoothness) * n / k;
+        var weights = new float[n];
+        for (int i = 0; i < n; i++) weights[i] = 1f;
+        var c = new double[k];
+        var residual = new float[n];
+        for (int iteration = 0; iteration < 8; iteration++)
+        {
+            var a = new double[k, k];
+            var b = new double[k];
+            for (int i = 0; i < n; i++)
+            {
+                int j = seg[i];
+                double w0 = 1.0 - u[i], w1 = u[i], h = weights[i];
+                a[j, j] += h * w0 * w0; a[j, j + 1] += h * w0 * w1;
+                a[j + 1, j] += h * w0 * w1; a[j + 1, j + 1] += h * w1 * w1;
+                b[j] += h * w0 * d[i]; b[j + 1] += h * w1 * d[i];
+            }
+            for (int j = 1; j < k - 1; j++)
+            {
+                // lambda * (c[j-1] - 2c[j] + c[j+1])^2
+                int[] idx = { j - 1, j, j + 1 };
+                double[] coef = { 1.0, -2.0, 1.0 };
+                for (int r = 0; r < 3; r++)
+                    for (int q = 0; q < 3; q++)
+                        a[idx[r], idx[q]] += lambda * coef[r] * coef[q];
+            }
+            for (int j = 0; j < k; j++) a[j, j] += 1e-4;   // keeps unsupported knots solvable
+            if (!SolveLinear(a, b, k, c)) return fit;
+
+            for (int i = 0; i < n; i++)
+                residual[i] = d[i] - (float)((1.0 - u[i]) * c[seg[i]] + u[i] * c[seg[i] + 1]);
+            var tmp = (float[])residual.Clone();
+            float scale = Mathf.Max(0.5f, 1.4826f * MadInPlace(tmp, n));
+            float cutoff = HuberFitDelta * scale;
+            for (int i = 0; i < n; i++)
+                weights[i] = Mathf.Abs(residual[i]) <= cutoff ? 1f : cutoff / Mathf.Abs(residual[i]);
+        }
+
+        for (int j = 0; j < k; j++) fit.Corrections[j] = (float)c[j];
+        // Trust only the supported part of the sweep (thin tails are mostly smoothing).
+        int firstSupported = -1, lastSupported = -1;
+        for (int j = 0; j < k; j++)
+        {
+            if (fit.Support[j] < settings.curveMinKnotSupport) continue;
+            if (firstSupported < 0) firstSupported = j;
+            lastSupported = j;
+        }
+        if (firstSupported >= 0)
+        {
+            fit.RawMin = Mathf.Max(fit.RawMin, knots[firstSupported]);
+            fit.RawMax = Mathf.Min(fit.RawMax, knots[lastSupported]);
+        }
+        // Hold the edge value outside what was actually swept.
+        float cMin = VisionAngleCorrection.Interpolate(knots, fit.Corrections, fit.RawMin);
+        float cMax = VisionAngleCorrection.Interpolate(knots, fit.Corrections, fit.RawMax);
+        for (int j = 0; j < k; j++)
+        {
+            if (knots[j] < fit.RawMin) fit.Corrections[j] = cMin;
+            else if (knots[j] > fit.RawMax) fit.Corrections[j] = cMax;
+        }
+
+        fit.MinLocalGain = float.PositiveInfinity;
+        fit.MaxLocalGain = float.NegativeInfinity;
+        for (int j = 0; j < k - 1; j++)
+        {
+            if (knots[j + 1] < fit.RawMin || knots[j] > fit.RawMax) continue;
+            float g = 1f + (fit.Corrections[j + 1] - fit.Corrections[j]) / spacing;
+            fit.MinLocalGain = Mathf.Min(fit.MinLocalGain, g);
+            fit.MaxLocalGain = Mathf.Max(fit.MaxLocalGain, g);
+        }
+        for (int j = 0; j < k; j++)
+            fit.MaxAbsCorrection = Mathf.Max(fit.MaxAbsCorrection, Mathf.Abs(fit.Corrections[j]));
+        float span = Mathf.Max(1e-3f, fit.RawMax - fit.RawMin);
+        fit.GlobalGain = ((fit.RawMax + cMax) - (fit.RawMin + cMin)) / span;
+        fit.Valid = true;
+        return fit;
+    }
+
+    /// <summary>Latency search scored with the curve model: coarse 10 ms grid over the
+    /// allowed range, refined at tauStepSec around the best node. Same identifiability rule
+    /// as the linear search (objective must improve by tauMinObjectiveDepth over tau = 0).</summary>
+    private static float SearchCurveTau(VisionCalibrationObservation[] observations, int observationCount,
+        VisionBleSample[] ble, int bleCount, VisionCalibrationSettings settings, float fixedScale,
+        float[] x, float[] y, float[] rates, int[] obsIndices, out float depth, out bool unidentifiable)
+    {
+        var d = new float[observationCount];
+        float Score(float tau)
+        {
+            int count = BuildPairs(observations, observationCount, ble, bleCount,
+                settings, tau, false, x, y, rates, obsIndices, null);
+            if (count < 30) return float.PositiveInfinity;
+            for (int i = 0; i < count; i++) d[i] = y[i] - x[i];
+            CurveFit fit = FitCurveArrays(x, d, count, settings);
+            if (!fit.Valid) return float.PositiveInfinity;
+            double sum = 0;
+            for (int i = 0; i < count; i++)
+            {
+                float u = (d[i] - VisionAngleCorrection.Interpolate(fit.Knots, fit.Corrections, x[i])) / fixedScale;
+                float abs = Mathf.Abs(u);
+                sum += abs <= HuberObjectiveDelta ? 0.5f * u * u
+                    : HuberObjectiveDelta * (abs - 0.5f * HuberObjectiveDelta);
+            }
+            return (float)(sum / count);
+        }
+
+        float coarse = Mathf.Max(settings.tauStepSec, 0.01f);
+        float best = float.PositiveInfinity, bestTau = 0f;
+        for (float tau = settings.tauMinSec; tau <= settings.tauMaxSec + 1e-4f; tau += coarse)
+        {
+            float score = Score(tau);
+            if (score < best) { best = score; bestTau = tau; }
+        }
+        float lo = Mathf.Max(settings.tauMinSec, bestTau - coarse);
+        float hi = Mathf.Min(settings.tauMaxSec, bestTau + coarse);
+        for (float tau = lo; tau <= hi + 1e-5f; tau += settings.tauStepSec)
+        {
+            float score = Score(tau);
+            if (score < best) { best = score; bestTau = tau; }
+        }
+        float atZero = Score(0f);
+        depth = atZero > Epsilon && IsFinite(atZero) ? (atZero - best) / atZero : 0f;
+        unidentifiable = depth < settings.tauMinObjectiveDepth;
+        return unidentifiable ? 0f : bestTau;
+    }
+
+    private static string ValidateCurve(CurveFit curve, VisionCalibrationSettings settings)
+    {
+        if (!curve.Valid) return "Not enough data to fit an angle curve.";
+        foreach (float v in curve.Corrections)
+            if (!IsFinite(v)) return "Angle curve is not finite.";
+        if (curve.MaxAbsCorrection > settings.curveMaxCorrectionDeg)
+            return $"Correction {curve.MaxAbsCorrection:F0}° exceeds ±{settings.curveMaxCorrectionDeg:F0}°; redo BLE alignment.";
+        if (curve.MinLocalGain < settings.curveMinLocalGain || curve.MaxLocalGain > settings.curveMaxLocalGain)
+            return $"Local gain {curve.MinLocalGain:F2}–{curve.MaxLocalGain:F2} outside " +
+                $"{settings.curveMinLocalGain:F1}–{settings.curveMaxLocalGain:F1} (vision angle is not monotonic there).";
+        if (curve.GlobalGain < settings.curveMinGlobalGain || curve.GlobalGain > settings.curveMaxGlobalGain)
+            return $"Overall gain {curve.GlobalGain:F2} outside {settings.curveMinGlobalGain:F2}–" +
+                $"{settings.curveMaxGlobalGain:F2}: looks like a BLE range/direction problem, not a model error; recalibrate BLE.";
+        return "";
+    }
+
+    /// <summary>Gaussian elimination with partial pivoting; a is overwritten.</summary>
+    private static bool SolveLinear(double[,] a, double[] b, int n, double[] x)
+    {
+        var m = (double[,])a.Clone();
+        var v = (double[])b.Clone();
+        for (int col = 0; col < n; col++)
+        {
+            int pivot = col;
+            for (int r = col + 1; r < n; r++)
+                if (Math.Abs(m[r, col]) > Math.Abs(m[pivot, col])) pivot = r;
+            if (Math.Abs(m[pivot, col]) < 1e-12) return false;
+            if (pivot != col)
+            {
+                for (int q = 0; q < n; q++) { double t = m[col, q]; m[col, q] = m[pivot, q]; m[pivot, q] = t; }
+                double tv = v[col]; v[col] = v[pivot]; v[pivot] = tv;
+            }
+            for (int r = col + 1; r < n; r++)
+            {
+                double f = m[r, col] / m[col, col];
+                if (f == 0) continue;
+                for (int q = col; q < n; q++) m[r, q] -= f * m[col, q];
+                v[r] -= f * v[col];
+            }
+        }
+        for (int r = n - 1; r >= 0; r--)
+        {
+            double sum = v[r];
+            for (int q = r + 1; q < n; q++) sum -= m[r, q] * x[q];
+            x[r] = sum / m[r, r];
+        }
+        return true;
+    }
+
+    private static void CopyNoise(VisionCalibrationProfile target, VisionCalibrationProfile source)
+    {
+        target.residual_rms_deg = source.residual_rms_deg;
+        target.residual_mad_sigma_deg = source.residual_mad_sigma_deg;
+        target.noise_std_deg = source.noise_std_deg;
+        target.blowup_count = source.blowup_count;
+        target.blowup_rate = source.blowup_rate;
+        target.vision_clamp_rate = source.vision_clamp_rate;
+        target.ble_clamp_rate = source.ble_clamp_rate;
+        target.inlier_count = source.inlier_count;
+        target.confidence_bin_sigma_csv = source.confidence_bin_sigma_csv;
     }
 
     public static bool ValidateProfile(VisionCalibrationProfile profile, out string reason)
@@ -445,12 +991,28 @@ public static class VisionBleCalibrationSolver
         { reason = "stored holdout tail degraded"; return false; }
         if (!profile.tau_only && profile.holdout_fitted_yield < profile.holdout_identity_yield - 0.10f)
         { reason = "stored accepted yield dropped"; return false; }
-        if (!profile.tau_only && (profile.holdout_fitted_max_gap_sec > 2f
-            || profile.holdout_fitted_max_gap_sec > profile.holdout_identity_max_gap_sec * 1.5f + 0.001f))
+        if (!profile.tau_only && GapWorsened(profile.holdout_fitted_max_gap_sec, profile.holdout_identity_max_gap_sec))
         { reason = "stored no-update gap is too long"; return false; }
         if (!profile.tau_only
             && Mathf.Abs(profile.holdout_signed_bias_fitted) >= Mathf.Abs(profile.holdout_signed_bias_identity))
         { reason = "stored signed bias did not improve"; return false; }
+        if (profile.curve_applied)
+        {
+            float[] knots = profile.curve_knots_raw_deg, corr = profile.curve_correction_deg;
+            if (!VisionAngleCorrection.HasCurve(knots, corr)) { reason = "curve is malformed"; return false; }
+            for (int i = 0; i < knots.Length; i++)
+            {
+                if (!IsFinite(knots[i]) || !IsFinite(corr[i]) || Mathf.Abs(corr[i]) > 45f)
+                { reason = "curve value is invalid"; return false; }
+                if (i > 0)
+                {
+                    float dk = knots[i] - knots[i - 1];
+                    if (dk <= 0f) { reason = "curve knots are not increasing"; return false; }
+                    float g = 1f + (corr[i] - corr[i - 1]) / dk;
+                    if (g < 0.3f || g > 3f) { reason = "curve is not monotonic"; return false; }
+                }
+            }
+        }
         return true;
     }
 
@@ -490,8 +1052,24 @@ public static class VisionBleCalibrationSolver
         }
     }
 
+    /// <summary>Same motion test as the ArmTooStill rule, on the fit pairs' BLE rates.</summary>
+    private static bool IsSlowSweep(float[] rates, int count, VisionCalibrationSettings settings)
+    {
+        if (count == 0) return true;
+        var abs = new float[count];
+        int fast = 0;
+        for (int i = 0; i < count; i++)
+        {
+            abs[i] = Mathf.Abs(rates[i]);
+            if (abs[i] > 30f) fast++;
+        }
+        Array.Sort(abs);
+        return fast < settings.minimumFastSamples
+            || QuantileSorted(abs, count, 0.90f) < settings.minimumRateP90DegPerSec;
+    }
+
     private static VisionCalibrationRejectReason CheckAdequacy(SegmentMetrics fit,
-        SegmentMetrics holdout, VisionCalibrationSettings settings)
+        SegmentMetrics holdout, VisionCalibrationSettings settings, bool slowSweep)
     {
         if (fit.Count < settings.minimumFitSamples)
             return VisionCalibrationRejectReason.TooFewSamples;
@@ -500,15 +1078,34 @@ public static class VisionBleCalibrationSolver
         if (fit.BleSpan < settings.minimumBleSpanDeg || holdout.BleSpan < settings.minimumBleSpanDeg
             || fit.VisionSpan < settings.minimumVisionSpanDeg || holdout.VisionSpan < settings.minimumVisionSpanDeg)
             return VisionCalibrationRejectReason.InsufficientSpan;
-        if (fit.FastCount < settings.minimumFastSamples || holdout.FastCount < settings.minimumFastSamples
-            || fit.RateP90 < settings.minimumRateP90DegPerSec
-            || holdout.RateP90 < settings.minimumRateP90DegPerSec)
+        if (settings.rejectSlowSweeps
+            && (fit.FastCount < settings.minimumFastSamples || holdout.FastCount < settings.minimumFastSamples
+                || fit.RateP90 < settings.minimumRateP90DegPerSec
+                || holdout.RateP90 < settings.minimumRateP90DegPerSec))
             return VisionCalibrationRejectReason.ArmTooStill;
-        if (fit.PositiveCount < settings.minimumDirectionSamples || fit.NegativeCount < settings.minimumDirectionSamples
-            || holdout.PositiveCount < settings.minimumDirectionSamples || holdout.NegativeCount < settings.minimumDirectionSamples)
+        // A slow sweep (fitted at tau = 0) still has to go both ways, but "moving" is judged at
+        // the slow threshold: the 10/24 slow run's holdout had 91/77 samples each way above
+        // 10°/s and only 16/24 above 30°/s.
+        int fitPos = slowSweep ? fit.SlowPositiveCount : fit.PositiveCount;
+        int fitNeg = slowSweep ? fit.SlowNegativeCount : fit.NegativeCount;
+        int holdPos = slowSweep ? holdout.SlowPositiveCount : holdout.PositiveCount;
+        int holdNeg = slowSweep ? holdout.SlowNegativeCount : holdout.NegativeCount;
+        if (fitPos < settings.minimumDirectionSamples || fitNeg < settings.minimumDirectionSamples
+            || holdPos < settings.minimumDirectionSamples || holdNeg < settings.minimumDirectionSamples)
             return VisionCalibrationRejectReason.SingleDirectionSweep;
         return VisionCalibrationRejectReason.None;
     }
+
+    /// <summary>
+    /// The correction must not create no-update gaps: fail when the corrected stream's longest
+    /// gap is over 2 s or 1.5× the uncorrected one, but only if the correction made it longer.
+    /// A gap already in the uncorrected stream (the arm out of view, a run of gate rejects) is
+    /// a property of the recording, not of the correction; the 10/24 fast run was rejected
+    /// for a 2.03 s gap present before any correction.
+    /// </summary>
+    private static bool GapWorsened(float fittedMaxGap, float identityMaxGap)
+        => fittedMaxGap > identityMaxGap + 0.001f
+           && (fittedMaxGap > 2f || fittedMaxGap > identityMaxGap * 1.5f + 0.001f);
 
     private static VisionCalibrationRejectReason CheckHoldout(SegmentMetrics m)
     {
@@ -519,7 +1116,7 @@ public static class VisionBleCalibrationSolver
             return VisionCalibrationRejectReason.HoldoutTailDegraded;
         if (m.FittedYield < m.IdentityYield - 0.10f)
             return VisionCalibrationRejectReason.AcceptedYieldDropped;
-        if (m.FittedMaxGap > 2f || m.FittedMaxGap > m.IdentityMaxGap * 1.5f + 0.001f)
+        if (GapWorsened(m.FittedMaxGap, m.IdentityMaxGap))
             return VisionCalibrationRejectReason.UpdateGapTooLong;
         if (Mathf.Abs(m.BiasFitted) >= Mathf.Abs(m.BiasIdentity))
             return VisionCalibrationRejectReason.SignedBiasDidNotImprove;
@@ -539,17 +1136,20 @@ public static class VisionBleCalibrationSolver
             VisionCalibrationObservation observation = observations[i];
             bool holdout = observation.CaptureTimestamp >= split;
             if ((!includeHoldout && holdout) || observation.CaptureTimestamp > end) continue;
-            if (observation.Source != HingeObservationSource.DirectModel
+            if (!observation.Source.CarriesNetworkAngle()
                 || !IsFinite(observation.RawAngleDeg) || observation.WasClamped) continue;
+            if (settings.fitGatePassingOnly && IsModelQualityRejection(observation.RejectReason)) continue;
             if (observation.RawAngleDeg < settings.physicalMinDeg - settings.physicalRangePaddingDeg
                 || observation.RawAngleDeg > settings.physicalMaxDeg + settings.physicalRangePaddingDeg) continue;
             float targetTime = observation.CaptureTimestamp + tau;
             if (!TryInterpolate(ble, bleCount, targetTime, settings.interpolationGapSec,
                 out float raw, out float unclamped, out float clamped, out bool bleClamped,
                 out float gapBefore, out float gapAfter)) continue;
-            if (bleClamped) continue;
+            if (bleClamped && !(settings.includeSoftClampedBle
+                && unclamped >= settings.physicalMinDeg - settings.physicalRangePaddingDeg
+                && unclamped <= settings.physicalMaxDeg + settings.physicalRangePaddingDeg)) continue;
             float rateWindow = Mathf.Max(0.040f, 3f / Mathf.Max(1f, ObservedRateBle(ble, bleCount)));
-            float rate = EstimateRate(ble, bleCount, targetTime, rateWindow);
+            float rate = EstimateRate(ble, bleCount, targetTime, rateWindow, settings.interpolationGapSec);
             x[count] = observation.RawAngleDeg;
             y[count] = unclamped;
             rates[count] = rate;
@@ -583,6 +1183,34 @@ public static class VisionBleCalibrationSolver
         return count;
     }
 
+    /// <summary>
+    /// BLE at a timestamp, interpolated exactly as the solver pairs observations, plus the
+    /// BLE rate. For the sweep file's rows that the fit skipped (gate rejects).
+    /// </summary>
+    public static bool TryBleAt(VisionBleSample[] ble, int count, float timestamp,
+        VisionCalibrationSettings settings, out VisionCalibrationPairedSample pair)
+    {
+        pair = default;
+        if (ble == null || count < 2) return false;
+        if (!TryInterpolate(ble, count, timestamp, settings.interpolationGapSec,
+            out float raw, out float unclamped, out float clamped, out bool wasClamped,
+            out float gapBefore, out float gapAfter)) return false;
+        float rateWindow = Mathf.Max(0.040f, 3f / Mathf.Max(1f, ObservedRateBle(ble, count)));
+        pair = new VisionCalibrationPairedSample
+        {
+            BleTimestampUsed = timestamp,
+            GapBeforeSec = gapBefore,
+            GapAfterSec = gapAfter,
+            BleRawDeg = raw,
+            BleModelUnclampedDeg = unclamped,
+            BleModelClampedDeg = clamped,
+            IdentityBleModelUnclampedDeg = unclamped,
+            BleWasClamped = wasClamped,
+            BleRateDegPerSec = EstimateRate(ble, count, timestamp, rateWindow, settings.interpolationGapSec),
+        };
+        return true;
+    }
+
     private static bool TryInterpolate(VisionBleSample[] ble, int count, float timestamp,
         float maxGap, out float raw, out float unclamped, out float clamped,
         out bool wasClamped, out float gapBefore, out float gapAfter)
@@ -608,11 +1236,12 @@ public static class VisionBleCalibrationSolver
         return true;
     }
 
-    private static float EstimateRate(VisionBleSample[] ble, int count, float t, float halfWindow)
+    private static float EstimateRate(VisionBleSample[] ble, int count, float t, float halfWindow,
+        float maxGap)
     {
-        if (!TryInterpolate(ble, count, t - halfWindow, 0.10f,
+        if (!TryInterpolate(ble, count, t - halfWindow, maxGap,
             out _, out float before, out _, out _, out _, out _)) return 0f;
-        if (!TryInterpolate(ble, count, t + halfWindow, 0.10f,
+        if (!TryInterpolate(ble, count, t + halfWindow, maxGap,
             out _, out float after, out _, out _, out _, out _)) return 0f;
         return (after - before) / Mathf.Max(Epsilon, 2f * halfWindow);
     }
@@ -690,6 +1319,11 @@ public static class VisionBleCalibrationSolver
     private static SegmentMetrics EvaluateSegment(VisionCalibrationObservation[] observations,
         VisionCalibrationPairedSample[] paired, int count, bool holdout,
         float gain, float bias, VisionCalibrationSettings settings)
+        => EvaluateSegment(observations, paired, count, holdout, r => gain * r + bias, settings);
+
+    private static SegmentMetrics EvaluateSegment(VisionCalibrationObservation[] observations,
+        VisionCalibrationPairedSample[] paired, int count, bool holdout,
+        Func<float, float> map, VisionCalibrationSettings settings)
     {
         int n = 0;
         for (int i = 0; i < count; i++) if (paired[i].Holdout == holdout) n++;
@@ -700,6 +1334,7 @@ public static class VisionBleCalibrationSolver
         double identitySq = 0, fittedSq = 0, identityBias = 0, fittedBias = 0;
         double flex = 0, extend = 0, slow = 0, fast = 0; int flexN = 0, extendN = 0, slowN = 0, fastN = 0;
         int identityAccepted = 0, fittedAccepted = 0, positive = 0, negative = 0, fastCount = 0;
+        int slowPositive = 0, slowNegative = 0;
         float lastIdentity = float.NaN, lastFitted = float.NaN, maxIdentityGap = 0f, maxFittedGap = 0f;
         int write = 0;
         for (int i = 0; i < count; i++)
@@ -708,7 +1343,7 @@ public static class VisionBleCalibrationSolver
             VisionCalibrationPairedSample p = paired[i];
             VisionCalibrationObservation o = observations[p.ObservationIndex];
             float identityResidual = p.IdentityBleModelUnclampedDeg - o.RawAngleDeg;
-            float fittedResidual = p.BleModelUnclampedDeg - (gain * o.RawAngleDeg + bias);
+            float fittedResidual = p.BleModelUnclampedDeg - map(o.RawAngleDeg);
             paired[i].IdentityResidualDeg = identityResidual;
             paired[i].FittedResidualDeg = fittedResidual;
             identityAbs[write] = Mathf.Abs(identityResidual);
@@ -721,19 +1356,22 @@ public static class VisionBleCalibrationSolver
             fittedSq += fittedResidual * fittedResidual;
             identityBias += identityResidual;
             fittedBias += fittedResidual;
+            if (p.BleRateDegPerSec > settings.slowSweepDirectionRateDegPerSec) slowPositive++;
+            if (p.BleRateDegPerSec < -settings.slowSweepDirectionRateDegPerSec) slowNegative++;
             if (p.BleRateDegPerSec > 30f) { positive++; flex += Mathf.Abs(fittedResidual); flexN++; }
             if (p.BleRateDegPerSec < -30f) { negative++; extend += Mathf.Abs(fittedResidual); extendN++; }
             if (Mathf.Abs(p.BleRateDegPerSec) > 30f) { fastCount++; fast += Mathf.Abs(fittedResidual); fastN++; }
             else { slow += Mathf.Abs(fittedResidual); slowN++; }
-            bool baseGate = o.ScaledConfidence > 0f
-                && o.RejectReason != HingeAngleEstimator.RejectReason.AngleKeypointMismatch
-                && o.RejectReason != HingeAngleEstimator.RejectReason.CropOutOfDistribution
-                && o.RejectReason != HingeAngleEstimator.RejectReason.BasePoseUntrusted;
-            bool identityOk = baseGate && o.RawAngleDeg >= settings.physicalMinDeg
-                && o.RawAngleDeg <= settings.physicalMaxDeg;
-            float corrected = gain * o.RawAngleDeg + bias;
-            bool fittedOk = baseGate && corrected >= settings.physicalMinDeg
-                && corrected <= settings.physicalMaxDeg;
+            bool baseGate = o.ScaledConfidence > 0f && !IsModelQualityRejection(o.RejectReason);
+            // Same gate as HingeAngleEstimator: up to physicalRangePaddingDeg past a limit is
+            // clamped and kept, further is rejected. Without the padding a correction that
+            // (rightly) puts full extension at 0 deg counted half the stop readings as
+            // rejected and failed the update-gap check.
+            float lowGate = settings.physicalMinDeg - settings.physicalRangePaddingDeg;
+            float highGate = settings.physicalMaxDeg + settings.physicalRangePaddingDeg;
+            bool identityOk = baseGate && o.RawAngleDeg >= lowGate && o.RawAngleDeg <= highGate;
+            float corrected = map(o.RawAngleDeg);
+            bool fittedOk = baseGate && corrected >= lowGate && corrected <= highGate;
             if (identityOk)
             {
                 identityAccepted++;
@@ -766,6 +1404,8 @@ public static class VisionBleCalibrationSolver
             Count = n,
             FastCount = fastCount,
             PositiveCount = positive,
+            SlowPositiveCount = slowPositive,
+            SlowNegativeCount = slowNegative,
             NegativeCount = negative,
             BleSpan = bleAngles[n - 1] - bleAngles[0],
             VisionSpan = visionAngles[n - 1] - visionAngles[0],
@@ -823,7 +1463,7 @@ public static class VisionBleCalibrationSolver
 
     private static void ComputeResidualNoise(VisionCalibrationProfile profile,
         VisionCalibrationObservation[] observations, VisionCalibrationPairedSample[] paired,
-        int count, float gain, float bias, VisionCalibrationSettings settings, float[] scratch)
+        int count, Func<float, float> map, VisionCalibrationSettings settings, float[] scratch)
     {
         double squared = 0; int n = 0, blowups = 0, visionClamped = 0, bleClamped = 0;
         float[] confidence = new float[count], absResidual = new float[count];
@@ -832,7 +1472,7 @@ public static class VisionBleCalibrationSolver
             VisionCalibrationPairedSample pair = paired[i];
             VisionCalibrationObservation observation = observations[pair.ObservationIndex];
             if (pair.Holdout || !observation.PassedEstimatorGates) continue;
-            float residual = pair.BleModelUnclampedDeg - (gain * observation.RawAngleDeg + bias);
+            float residual = pair.BleModelUnclampedDeg - map(observation.RawAngleDeg);
             scratch[n] = residual; confidence[n] = observation.RawConfidence; absResidual[n] = Mathf.Abs(residual);
             squared += residual * residual;
             if (Mathf.Abs(residual) > 45f) blowups++;

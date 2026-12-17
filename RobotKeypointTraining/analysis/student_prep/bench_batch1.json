@@ -1,0 +1,78 @@
+{
+  "host": "<CLUSTER_HOST>",
+  "cpu": "AMD EPYC 7313P 16-Core Processor",
+  "cpus_allotted": 16,
+  "ort": "1.28.0",
+  "available_providers": [
+    "AzureExecutionProvider",
+    "CPUExecutionProvider"
+  ],
+  "models": {
+    "handover/quest3-student-training/teacher.onnx": {
+      "cpu_1thread": {
+        "providers": [
+          "CPUExecutionProvider"
+        ],
+        "threads": 1,
+        "n": 300,
+        "median_ms": 36.18318447843194,
+        "p90_ms": 36.222965037450194,
+        "min_ms": 36.14895977079868
+      },
+      "cpu_16threads": {
+        "providers": [
+          "CPUExecutionProvider"
+        ],
+        "threads": 16,
+        "n": 300,
+        "median_ms": 3.9426025468856096,
+        "p90_ms": 3.9905622135847807,
+        "min_ms": 3.595879767090082
+      }
+    },
+    "runs/ft_017/artifacts/model.onnx": {
+      "cpu_1thread": {
+        "providers": [
+          "CPUExecutionProvider"
+        ],
+        "threads": 1,
+        "n": 300,
+        "median_ms": 10.067358845844865,
+        "p90_ms": 10.076098563149571,
+        "min_ms": 10.049069300293922
+      },
+      "cpu_16threads": {
+        "providers": [
+          "CPUExecutionProvider"
+        ],
+        "threads": 16,
+        "n": 300,
+        "median_ms": 1.490090973675251,
+        "p90_ms": 1.5165859833359718,
+        "min_ms": 1.336393877863884
+      }
+    },
+    "runs/ft_018/artifacts/model.onnx": {
+      "cpu_1thread": {
+        "providers": [
+          "CPUExecutionProvider"
+        ],
+        "threads": 1,
+        "n": 300,
+        "median_ms": 5.85594680160284,
+        "p90_ms": 5.865980964154005,
+        "min_ms": 5.844464059919119
+      },
+      "cpu_16threads": {
+        "providers": [
+          "CPUExecutionProvider"
+        ],
+        "threads": 16,
+        "n": 300,
+        "median_ms": 1.6061209607869387,
+        "p90_ms": 1.6628206707537174,
+        "min_ms": 1.5583052299916744
+      }
+    }
+  }
+}

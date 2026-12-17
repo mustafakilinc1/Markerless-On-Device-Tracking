@@ -127,6 +127,10 @@ public class CalibrationUIManager : MonoBehaviour
 
     void Start()
     {
+        AdaptiveUi.FitButtonLabels(transform);
+        AdaptiveUi.FitSliderRows(transform);
+        AdaptiveUi.FitPanelHeight(transform.Find("Panel") as RectTransform);
+
         if (tracker == null)
         {
             Debug.LogError("[Calibration] Tracker not assigned to UI Manager!");
@@ -289,6 +293,12 @@ public class CalibrationUIManager : MonoBehaviour
     {
         // Offsets are synchronous and independent of platform anchor persistence.
         SaveCalibrationOffsets();
+
+        // Per-limb JSON (arm.json / leg.json, adb-pullable). RobotBase offsets and anchors above are
+        // room-specific and deliberately not part of it.
+        LimbCalibrationStore.SaveAll("CalibrationUIManager.SaveCalibration");
+        var leg = FindFirstObjectByType<LegRigPlacement>();
+        if (leg != null && leg.HasPlacement) leg.SavePrefs();
 
         // 1. Tell SpatialAnchorManager to save any un-anchored markers
         SpatialAnchorManager mgr = anchorManager != null

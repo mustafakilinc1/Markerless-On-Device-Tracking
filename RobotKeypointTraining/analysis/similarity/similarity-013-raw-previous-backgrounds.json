@@ -1,7 +1,7 @@
 {
   "schema": "synthetic-real-similarity@1",
-  "synthetic": "D:\\Unity\\RobotKeypointTraining\\datasets\\synthetic\\iterations\\similarity-013-raw-previous-backgrounds",
-  "real": "D:\\Unity\\RobotKeypointTraining\\datasets\\real\\v002",
+  "synthetic": "D:\\data\\RobotKeypointTraining\\datasets\\synthetic\\iterations\\similarity-013-raw-previous-backgrounds",
+  "real": "D:\\data\\RobotKeypointTraining\\datasets\\real\\v002",
   "sample_count": {
     "synthetic": 300,
     "real": 300

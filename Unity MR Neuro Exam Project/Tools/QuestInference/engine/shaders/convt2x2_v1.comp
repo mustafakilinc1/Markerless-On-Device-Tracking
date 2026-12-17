@@ -1,0 +1,20 @@
+#version 450
+// ConvTranspose k2 s2 pad0 + bias (+ReLU if relu). Weight [cin][cout][2][2], bias at wb[boff+co]. push h,w = INPUT dims.
+// out[co,2y+dy,2x+dx] = b[co] + sum_ci in[ci,y,x] * w[ci,co,dy,dx]
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer In { float x[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Wb { float wb[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Out { float y[]; };
+layout(push_constant) uniform P { int cin; int cout; int h; int w; int relu; int boff; } p;
+void main() {
+  int ox = int(gl_GlobalInvocationID.x), oy = int(gl_GlobalInvocationID.y), co = int(gl_WorkGroupID.z);
+  int OH = 2 * p.h, OW = 2 * p.w;
+  if (ox >= OW || oy >= OH) return;
+  int iy = oy >> 1, dy = oy & 1, ix = ox >> 1, dx = ox & 1;
+  float acc = 0.0;
+  for (int ci = 0; ci < p.cin; ++ci)
+    acc += x[(ci * p.h + iy) * p.w + ix] * wb[((ci * p.cout + co) * 2 + dy) * 2 + dx];
+  acc += wb[p.boff + co];
+  if (p.relu != 0) acc = max(acc, 0.0);
+  y[(co * OH + oy) * OW + ox] = acc;
+}

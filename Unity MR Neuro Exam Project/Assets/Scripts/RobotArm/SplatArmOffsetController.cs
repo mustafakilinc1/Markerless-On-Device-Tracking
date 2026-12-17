@@ -20,15 +20,24 @@ public class SplatArmOffsetController : MonoBehaviour, ISplatOffsetController, I
     private Vector3 _initialLocalRot;
     private Vector3 _initialLocalScale;
 
+    [Tooltip("Namespaces the saved PlayerPrefs offsets. Offsets are expressed in this " +
+             "transform's authored frame, so they are only meaningful for the splat asset and " +
+             "hierarchy they were saved against. Change it when the arm geometry changes so a " +
+             "headset's old calibration is not silently applied to the new arm. Empty = the " +
+             "original unversioned keys.")]
+    [SerializeField] private string calibrationProfile = "";
+
     // Keys for PlayerPrefs
-    private const string PrefsPosX = "MRTrainer.SplatArm.PosX";
-    private const string PrefsPosY = "MRTrainer.SplatArm.PosY";
-    private const string PrefsPosZ = "MRTrainer.SplatArm.PosZ";
-    private const string PrefsRotX = "MRTrainer.SplatArm.RotX";
-    private const string PrefsRotY = "MRTrainer.SplatArm.RotY";
-    private const string PrefsRotZ = "MRTrainer.SplatArm.RotZ";
-    private const string PrefsScale = "MRTrainer.SplatArm.Scale";
-    private const string PrefsSaved = "MRTrainer.SplatArm.Saved";
+    private string PrefsRoot => string.IsNullOrEmpty(calibrationProfile)
+        ? "MRTrainer.SplatArm." : $"MRTrainer.SplatArm.{calibrationProfile}.";
+    private string PrefsPosX => PrefsRoot + "PosX";
+    private string PrefsPosY => PrefsRoot + "PosY";
+    private string PrefsPosZ => PrefsRoot + "PosZ";
+    private string PrefsRotX => PrefsRoot + "RotX";
+    private string PrefsRotY => PrefsRoot + "RotY";
+    private string PrefsRotZ => PrefsRoot + "RotZ";
+    private string PrefsScale => PrefsRoot + "Scale";
+    private string PrefsSaved => PrefsRoot + "Saved";
 
     public Vector3 PositionOffset
     {
@@ -126,11 +135,33 @@ public class SplatArmOffsetController : MonoBehaviour, ISplatOffsetController, I
         PlayerPrefs.SetInt(PrefsSaved, 1);
         PlayerPrefs.Save();
         Debug.Log($"[SplatArmOffset] Saved offsets: pos={positionOffset}, rot={rotationOffset}, scale={scaleOffset}");
+        LimbCalibrationStore.Save(OwnLimb, "SplatArmOffset save");
+    }
+
+    /// <summary>Which limb this base belongs to (LimbRig on the same object; no LimbRig = the arm).</summary>
+    private Limb OwnLimb
+    {
+        get { var rig = GetComponent<LimbRig>(); return rig != null ? rig.limb : Limb.Arm; }
     }
 
     private void LoadCalibration()
     {
-        if (PlayerPrefs.GetInt(PrefsSaved, 0) != 1) return;
+        if (PlayerPrefs.GetInt(PrefsSaved, 0) != 1)
+        {
+            // Nothing saved on this device: fall back to the pulled file / baked JSON.
+            var d = LimbCalibrationStore.Load(OwnLimb);
+            if (d != null && d.hasBaseOffsets)
+            {
+                positionOffset = d.basePosOffset;
+                rotationOffset = d.baseRotOffset;
+                // The metres-per-unit scale is the physical truth; the additive offset is only valid against
+                // the scene's authored scale (0.1607 vs 0.139 differ between scenes), so derive it from that.
+                scaleOffset = d.scale > 1e-4f && _initialLocalScale.y > 1e-5f
+                    ? d.scale / _initialLocalScale.y - 1f : d.baseScaleOffset;
+                Debug.Log($"[SplatArmOffset] Applied {d.source} calibration: pos={positionOffset} rot={rotationOffset} scale={scaleOffset:F3} (-> {d.scale:F4} m/unit)");
+            }
+            return;
+        }
 
         positionOffset = new Vector3(
             PlayerPrefs.GetFloat(PrefsPosX, 0f),

@@ -4,7 +4,7 @@
 > Unity commit: `4bad7574105636a69386187af6e95512fc7cc911`  
 > Unity version: `6000.3.16f1`  
 > Scope: focused, read-only audit of synthetic generation, real capture, crop/preprocess parity, label geometry, dataset ingestion, and evaluation design  
-> Unity project: `C:/Users/anonuser/Documents/GitHub/MR-Neuro-Exam-Task-Trainer---Unity6`  
+> Unity project: `C:/Users/anonuser/Documents/GitHub/Unity MR Neuro Exam Project`  
 > Training repository inspected: `C:/Users/anonuser/Documents/GitHub/RobotKeypointTraining`
 
 ## Executive summary

@@ -1,4 +1,4 @@
-# Keypoint Training on the the institutional HPC cluster — End-to-End Guide
+# Keypoint Training on the institutional HPC cluster — End-to-End Guide
 
 Full loop: capture real frames from the Quest → label them → upload to the cluster →
 train on synthetic → fine-tune on real → verify → deploy to Unity.
@@ -11,19 +11,19 @@ here are all things that actually bit, not hypotheticals.
 | What | Where |
 |---|---|
 | Local training repo | `C:\Users\anonuser\Documents\GitHub\RobotKeypointTraining` |
-| Unity project | `C:\Users\anonuser\Documents\GitHub\MR-Neuro-Exam-Task-Trainer---Unity6` |
+| Unity project | `C:\Users\anonuser\Documents\GitHub\Unity MR Neuro Exam Project` |
 | Cluster workspace | `/scratch/anonuser/RobotKeypointTraining` |
-| Cluster login | `anonuser@cc-loginN.<CLUSTER_DOMAIN>` (N = 1–5) |
-| Android package | `com.unity.mrtrainer.gsarm` |
-| Bulk-transfer endpoint | `anonuser@<DTN_HOSTNAME>` |
+| Cluster login | `anonuser@<CLUSTER_HOST>` (N = 1–5) |
+| Android package | `com.unity.anon.mrneuroarm` |
+| Bulk-transfer endpoint | `anonuser@<CLUSTER_HOST>` |
 | Synthetic dataset | `datasets/synthetic/v001/` |
 | Real dataset | `datasets/real/v001/` |
 
 ---
 
-## ICC storage and execution policy
+## HPC storage and execution policy
 
-The official ICC documentation defines the lifecycle used by this repository:
+The official HPC documentation defines the lifecycle used by this repository:
 
 - `/scratch/anonuser` is active workspace with no snapshots. Files not accessed for 30
   days are purged and cannot be recovered. Keep the authoritative dataset and every
@@ -35,14 +35,14 @@ The official ICC documentation defines the lifecycle used by this repository:
 - Use `<DTN_HOSTNAME>` for bulk `scp`, `sftp`, or `rsync`; do not move
   datasets through a shared login node.
 - Login-node processes are limited to editing, building, submission, and brief monitoring.
-  ICC may kill processes after 30 accumulated CPU minutes. Dataset hashing, archive
+  HPC may kill processes after 30 accumulated CPU minutes. Dataset hashing, archive
   creation, evaluation, and training belong on a compute node or the local workstation.
-- ICC Research Storage does not permit HIPAA or personally identifiable health data.
+- HPC Research Storage does not permit HIPAA or personally identifiable health data.
   Confirm real captures are authorized and contain no patient identifiers before transfer.
 
-References: [ICC storage](https://<CLUSTER_DOCS_HOST>/systems/icc/en/latest/user_guide/storage_data.html),
-[running jobs](https://<CLUSTER_DOCS_HOST>/systems/icc/en/latest/user_guide/running_jobs.html),
-and [data transfer](https://<CLUSTER_DOCS_HOST>/en/latest/common/transfer.html).
+References: [HPC storage](<cluster documentation>),
+[running jobs](<cluster documentation>),
+and [data transfer](<cluster documentation>).
 
 ## Structured iteration workflow
 
@@ -95,8 +95,8 @@ cd /scratch/anonuser/RobotKeypointTraining
 cat > build_env.sh <<'SH'
 #!/bin/bash
 #SBATCH --job-name=build_env
-#SBATCH --partition=<CPU_PARTITION>
-#SBATCH --account=<SLURM_ACCOUNT>
+#SBATCH --partition=<partition>
+#SBATCH --account=<account>
 #SBATCH --time=00:40:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -139,19 +139,19 @@ If it prints `0.2.2.post3`, the index URL didn't take. Stop and fix it before an
 
 ### Which partition to use
 
-Your accounts are `campusclusterusers`, `inkikim-ic`, and `<SLURM_ACCOUNT>`. The `-ic` ones
-unlock the <INSTITUTION> Computes partitions, which are **not preemptible**:
+Your accounts are `<default-account>`, `<group-account>`, and `<account>`. The `-ic` ones
+unlock the institutional partitions, which are **not preemptible**:
 
 | Partition | Account | Time limit | Use for |
 |---|---|---|---|
-| `<GPU_PARTITION>` | `<SLURM_ACCOUNT>` | 3 days | **All real training runs** |
-| `ic-express` | `<SLURM_ACCOUNT>` | 8 h | Smoke tests — 1 idle H100, usually starts in seconds |
-| `<CPU_PARTITION>` | `<SLURM_ACCOUNT>` | 3 days | CPU-only jobs (venv builds) |
-| `secondary` | `campusclusterusers` | 4 h | Avoid — preemptible, waited 10 h once |
-| `scavenger` | `campusclusterusers` | 1 day | Avoid — preemptible |
+| `<gpu-partition>` | `<account>` | 3 days | **All real training runs** |
+| `<short-partition>` | `<account>` | 8 h | Smoke tests — 1 idle H100, usually starts in seconds |
+| `<partition>` | `<account>` | 3 days | CPU-only jobs (venv builds) |
+| `secondary` | `<default-account>` | 4 h | Avoid — preemptible, waited 10 h once |
+| `scavenger` | `<default-account>` | 1 day | Avoid — preemptible |
 
-If `<SLURM_ACCOUNT>` runs out of credits, `sbatch` rejects immediately with an account error;
-switch to `--account=inkikim-ic`.
+If `<account>` runs out of credits, `sbatch` rejects immediately with an account error;
+switch to `--account=<group-account>`.
 
 ---
 
@@ -187,13 +187,13 @@ adb devices                                    # confirm the Quest is listed
 adb shell pm list packages | grep mrtrainer    # confirm the package name
 ```
 
-> The code comment in `ForearmKeypointDetector.cs` says `com.unity.mrtrainer.gs23`, but
-> `ProjectSettings.asset` says `com.unity.mrtrainer.gsarm`. The comment is stale — trust
+> The code comment in `ForearmKeypointDetector.cs` says `com.unity.anon.mrneuroarm`, but
+> `ProjectSettings.asset` says `com.unity.anon.mrneuroarm`. The comment is stale — trust
 > `pm list packages`.
 
 ```bash
 cd /c/Users/anonuser/Documents/GitHub/RobotKeypointTraining
-adb pull /sdcard/Android/data/com.unity.mrtrainer.gsarm/files/real_captures/ ./datasets/real/v001/
+adb pull /sdcard/Android/data/com.unity.anon.mrneuroarm/files/real_captures/ ./datasets/real/v001/
 ```
 
 Count what you got:
@@ -209,7 +209,7 @@ before capturing more.
 **Clear the device between sessions** so counters restart and you don't re-pull old frames:
 
 ```bash
-adb shell rm -rf /sdcard/Android/data/com.unity.mrtrainer.gsarm/files/real_captures
+adb shell rm -rf /sdcard/Android/data/com.unity.anon.mrneuroarm/files/real_captures
 ```
 
 ### Sanity-check the crops before investing in labeling
@@ -251,19 +251,19 @@ Output is one JSON per image in `labels/`, matching the synthetic schema.
 ## Stage 3 — Log in to the cluster
 
 ```bash
-ssh anonuser@cc-login5.<CLUSTER_DOMAIN>
+ssh anonuser@<CLUSTER_HOST>
 ```
 
-NetID password, then Duo (option `1` = push).
+institutional password, then two-factor (option `1` = push).
 
 **Login nodes are interchangeable but not identical.** `/scratch`, `/u`, and `/projects`
 are shared; **`/tmp` is local to each node**. Never stage a file in `/tmp` on one login
 node and try to `scp` it from another — use `/scratch/anonuser/` for transfer staging.
 
-If a node is down (`Connection refused`), use a different N. ICC schedules one login-node
+If a node is down (`Connection refused`), use a different N. HPC schedules one login-node
 reboot per weekday during the first full week of each month at 03:00 Central time
 (`cc-login1` Monday through `cc-login5` Friday), plus unscheduled maintenance. Check the
-ICC status page before assuming an SSH configuration problem.
+HPC status page before assuming an SSH configuration problem.
 
 ---
 
@@ -279,14 +279,14 @@ Locally in PowerShell:
 ```powershell
 cd C:\Users\anonuser\Documents\GitHub\RobotKeypointTraining
 tar czf synthetic-v001.tgz -C datasets/synthetic/v001 images labels backgrounds qa splits manifest.json
-scp synthetic-v001.tgz anonuser@<DTN_HOSTNAME>:/scratch/anonuser/RobotKeypointTraining/
+scp synthetic-v001.tgz anonuser@<CLUSTER_HOST>:/scratch/anonuser/RobotKeypointTraining/
 ```
 
 ### Real captures (small, for fine-tuning)
 
 ```powershell
 tar czf real-v001.tgz -C datasets/real/v001 images labels splits manifest.json
-scp real-v001.tgz anonuser@<DTN_HOSTNAME>:/scratch/anonuser/RobotKeypointTraining/
+scp real-v001.tgz anonuser@<CLUSTER_HOST>:/scratch/anonuser/RobotKeypointTraining/
 ```
 
 Install and verify both archives through a CPU batch job. Do not extract or hash the
@@ -328,7 +328,7 @@ cd /scratch/anonuser/RobotKeypointTraining ; sha256sum scripts/*.py | sort -k2
 Push the ones that differ, then clear stale bytecode or Python may import the old modules:
 
 ```powershell
-scp "C:/Users/anonuser/Documents/GitHub/RobotKeypointTraining/scripts/*.py" anonuser@<DTN_HOSTNAME>:/scratch/anonuser/RobotKeypointTraining/scripts/
+scp "C:/Users/anonuser/Documents/GitHub/RobotKeypointTraining/scripts/*.py" anonuser@<CLUSTER_HOST>:/scratch/anonuser/RobotKeypointTraining/scripts/
 ```
 ```bash
 rm -rf scripts/__pycache__
@@ -350,8 +350,8 @@ rm -rf scripts/__pycache__
 #SBATCH --job-name=robot_kp
 #SBATCH --output=train_%j.log
 #SBATCH --error=train_%j.err
-#SBATCH --partition=<GPU_PARTITION>
-#SBATCH --account=<SLURM_ACCOUNT>
+#SBATCH --partition=<gpu-partition>
+#SBATCH --account=<account>
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16
@@ -400,7 +400,7 @@ params and the run is data-loading bound; extra GPUs buy little and queue longer
 Validates the environment on a real GPU in minutes rather than after a queue wait:
 
 ```bash
-sed -e 's/^#SBATCH --partition=.*/#SBATCH --partition=ic-express/' \
+sed -e 's/^#SBATCH --partition=.*/#SBATCH --partition=<short-partition>/' \
     -e 's/^#SBATCH --time=.*/#SBATCH --time=00:10:00/' \
     -e '/^python scripts/d' run_train.sh > preflight.sh
 sbatch preflight.sh
@@ -501,7 +501,7 @@ Requirements:
    exactly this way: the "successful" export carried `6b3067ab3ae58ab1`, the same hash
    already sitting in Unity.
 
-Then bundle and pull — one archive, one Duo prompt, staged on shared `/scratch`:
+Then bundle and pull — one archive, one two-factor authentication prompt, staged on shared `/scratch`:
 
 ```bash
 tar czf /scratch/anonuser/synth_001_$JOB.tgz runs/synth_001
@@ -511,7 +511,7 @@ ls -lh /scratch/anonuser/synth_001_$JOB.tgz
 ```powershell
 $dst = "C:\Users\anonuser\Documents\GitHub\RobotKeypointTraining\_incoming"
 mkdir $dst -Force
-scp "anonuser@<DTN_HOSTNAME>:/scratch/anonuser/synth_001_JOBID.tgz" "$dst\"
+scp "anonuser@<CLUSTER_HOST>:/scratch/anonuser/synth_001_JOBID.tgz" "$dst\"
 tar xzf "$dst\synth_001_JOBID.tgz" -C "$dst"
 ```
 
@@ -536,8 +536,8 @@ Defaults: `EPOCHS=20`, `LEARNING_RATE=1e-4`, `SYNTH_BATCH=8` + `REAL_BATCH=8` (~
 #SBATCH --job-name=robot_kp_ft
 #SBATCH --output=finetune_%j.log
 #SBATCH --error=finetune_%j.err
-#SBATCH --partition=<GPU_PARTITION>
-#SBATCH --account=<SLURM_ACCOUNT>
+#SBATCH --partition=<gpu-partition>
+#SBATCH --account=<account>
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16
@@ -649,7 +649,7 @@ ONNX came from:
 
 ```powershell
 $src = "C:\Users\anonuser\Documents\GitHub\RobotKeypointTraining\_incoming\checkpoints"
-$dst = "C:\Users\anonuser\Documents\GitHub\MR-Neuro-Exam-Task-Trainer---Unity6\Assets\Training\checkpoints"
+$dst = "C:\Users\anonuser\Documents\GitHub\Unity MR Neuro Exam Project\Assets\Training\checkpoints"
 Copy-Item "$src\model.onnx","$src\model_provenance.json" $dst
 ```
 
@@ -666,7 +666,7 @@ hash, and check the console on first inference.
 | `libpython3.13.so.1.0: cannot open shared object file` | venv built against an unloaded module | `module load` the matching Python, or rebuild |
 | Export "succeeds" after training crashed | missing `set -euo pipefail` | Add it; verify the provenance hash changed |
 | Log file empty mid-run | stdout block-buffered | `export PYTHONUNBUFFERED=1`; meanwhile watch `samples_epoch*.png` mtimes |
-| Job pending for hours | `secondary` is preemptible and last in line | Switch to `<GPU_PARTITION>` + `<SLURM_ACCOUNT>` |
+| Job pending for hours | `secondary` is preemptible and last in line | Switch to `<gpu-partition>` + `<account>` |
 | `scp` can't find `{a,b,c}` paths | Windows OpenSSH uses SFTP mode | Add `-O` |
 | `tar: Cannot stat` in home dir | new session, `cd` didn't persist | `cd /scratch/anonuser/RobotKeypointTraining` first |
 | Staged file missing after `scp` | `/tmp` is per-login-node | Stage in `/scratch/anonuser/` |

@@ -1,0 +1,17 @@
+#version 450
+// 1x1 conv + bias (+ReLU). Weight [cout][cin], bias at wb[boff+co].
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer In { float x[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Wb { float wb[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Out { float y[]; };
+layout(push_constant) uniform P { int cin; int cout; int h; int w; int relu; int boff; } p;
+void main() {
+  int ox = int(gl_GlobalInvocationID.x), oy = int(gl_GlobalInvocationID.y), co = int(gl_WorkGroupID.z);
+  if (ox >= p.w || oy >= p.h) return;
+  int hw = p.h * p.w, pix = oy * p.w + ox;
+  float acc = 0.0;
+  for (int ci = 0; ci < p.cin; ++ci) acc += x[ci * hw + pix] * wb[co * p.cin + ci];
+  acc += wb[p.boff + co];
+  if (p.relu != 0) acc = max(acc, 0.0);
+  y[co * hw + pix] = acc;
+}

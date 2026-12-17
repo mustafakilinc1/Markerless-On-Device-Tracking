@@ -3,7 +3,7 @@ Phase 0 — Validate that the synthetic-trained model is truly flat on
 real device preprocess crops (not a runtime input bug).
 
 Usage:
-    cd D:/Unity/RobotKeypointTraining
+    cd D:/data/RobotKeypointTraining
     .venv/Scripts/python.exe scripts/check_device_crop.py path/to/forearm_preprocess_debug_00.png ...
 """
 

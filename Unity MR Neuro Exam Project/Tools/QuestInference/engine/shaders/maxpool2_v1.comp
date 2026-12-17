@@ -1,0 +1,13 @@
+#version 450
+// MaxPool k2 s2 pad0 (floor). push: c, h, w of the INPUT.
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer In { float x[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Out { float y[]; };
+layout(push_constant) uniform P { int c; int h; int w; } p;
+void main() {
+  int ox = int(gl_GlobalInvocationID.x), oy = int(gl_GlobalInvocationID.y), c = int(gl_WorkGroupID.z);
+  int oh = p.h / 2, ow = p.w / 2;
+  if (ox >= ow || oy >= oh) return;
+  int b = (c * p.h + 2 * oy) * p.w + 2 * ox;
+  y[(c * oh + oy) * ow + ox] = max(max(x[b], x[b + 1]), max(x[b + p.w], x[b + p.w + 1]));
+}

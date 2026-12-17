@@ -51,11 +51,21 @@ public struct ArmSensorData : IEquatable<ArmSensorData>
     /// <summary>Angular velocity in degrees / second.</summary>
     public float velocity;
 
+    /// <summary>True for A5 5B frames, which carry the two fields below.</summary>
+    public bool hasDeviceTime;
+    /// <summary>Microcontroller packet counter (wraps at 65536).</summary>
+    public ushort sequence;
+    /// <summary>Microcontroller clock at the angle sample, microseconds (wraps ~71 min).</summary>
+    public uint deviceTimeMicros;
+
     public ArmSensorData(float flexAngle, float force = 0f, float velocity = 0f)
     {
         this.flexAngle = flexAngle;
         this.force     = force;
         this.velocity  = velocity;
+        hasDeviceTime = false;
+        sequence = 0;
+        deviceTimeMicros = 0;
     }
 
     // ── Binary frame constants ────────────────────────────────────
@@ -66,6 +76,12 @@ public struct ArmSensorData : IEquatable<ArmSensorData>
     private const byte HEADER_1 = 0x5A;
     /// <summary>Total frame length: 2 header + 4 float = 6 bytes.</summary>
     private const int  FRAME_LENGTH = 6;
+    /// <summary>Second header byte of the TIMESTAMPED frame (0x5B):
+    /// [A5][5B][float32 angle][uint16 sequence][uint32 device µs], all little-endian,
+    /// 12 bytes. Proposed 2026-10-14 so the headset can remove BLE arrival jitter and count
+    /// dropped notifications; the 6-byte A5 5A frame stays fully supported.</summary>
+    private const byte HEADER_1_TIMESTAMPED = 0x5B;
+    private const int  FRAME_LENGTH_TIMESTAMPED = 12;
 
     // ── Primary Parser ──────────────────────────────────────────
 
@@ -99,12 +115,12 @@ public struct ArmSensorData : IEquatable<ArmSensorData>
     {
         result = default;
 
-        // Must be exactly 12 hex chars for a 6-byte frame
-        if (hex.Length != FRAME_LENGTH * 2)
-            return false;
-
-        // Quick sanity: must start with "A55A" (case-insensitive)
-        if (!hex.StartsWith("A55A", StringComparison.OrdinalIgnoreCase))
+        // 12 hex chars for the 6-byte A5 5A frame, 24 for the 12-byte A5 5B frame.
+        bool legacy = hex.Length == FRAME_LENGTH * 2
+            && hex.StartsWith("A55A", StringComparison.OrdinalIgnoreCase);
+        bool stamped = hex.Length == FRAME_LENGTH_TIMESTAMPED * 2
+            && hex.StartsWith("A55B", StringComparison.OrdinalIgnoreCase);
+        if (!legacy && !stamped)
             return false;
 
         // Decode the full frame
@@ -125,7 +141,9 @@ public struct ArmSensorData : IEquatable<ArmSensorData>
             return false;
 
         // Validate header
-        if (data[0] != HEADER_0 || data[1] != HEADER_1)
+        bool stamped = data.Length >= FRAME_LENGTH_TIMESTAMPED
+            && data[0] == HEADER_0 && data[1] == HEADER_1_TIMESTAMPED;
+        if (!stamped && (data[0] != HEADER_0 || data[1] != HEADER_1))
             return false;
 
         // Extract 4-byte little-endian IEEE-754 float (bytes 2..5)
@@ -150,6 +168,12 @@ public struct ArmSensorData : IEquatable<ArmSensorData>
             return false;
 
         result = new ArmSensorData(angle, 0f, 0f);
+        if (stamped)
+        {
+            result.hasDeviceTime = true;
+            result.sequence = (ushort)(data[6] | (data[7] << 8));
+            result.deviceTimeMicros = (uint)(data[8] | (data[9] << 8) | (data[10] << 16) | (data[11] << 24));
+        }
         return true;
     }
 

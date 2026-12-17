@@ -1,0 +1,9 @@
+{
+  "protocol_version": "gate-v003",
+  "_why": "gate-v002 (visible keypoints only, as scored for synth_014) plus angle error vs BLE on the frozen real holdout. Keypoints are scored with the in-graph decode against the label position.",
+  "real_holdout_pck5": 0.85,
+  "synthetic_val_pck5": 0.85,
+  "min_keypoint_peak": 0.15,
+  "real_holdout_angle_mae_deg": 6.0,
+  "holdout_seed": 1337
+}

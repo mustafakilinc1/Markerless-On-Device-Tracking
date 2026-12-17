@@ -6,95 +6,136 @@ using UnityEngine.UI;
 namespace Tracking
 {
     /// <summary>
-    /// Presentation-only visibility switch for the robot arm Gaussian splats.
-    /// Renderers remain enabled so their GPU geometry buffers stay available to
-    /// keypoint tracking, FK geometry, and capture code.
+    /// Presentation-only opacity slider (0–100 %) for the robot arm Gaussian splats, driving
+    /// <see cref="GaussianSplatRenderer.m_OpacityScale"/>.
+    ///
+    /// At 0 % every renderer is disabled, because opacity 0 is not "off": an enabled renderer
+    /// still sorts and draws every splat. Disabling frees the renderer's GPU buffers, which only
+    /// the DenseGPU tracking backend reads. The SparseAnalytic backend and
+    /// SplatArmAvatarFollower use asset bounds and splat positions, which stay available.
     /// </summary>
     public sealed class GaussianSplatVisibilityToggle : MonoBehaviour
     {
         private GaussianSplatRenderer[] _renderers = System.Array.Empty<GaussianSplatRenderer>();
-        private float[] _visibleOpacity = System.Array.Empty<float>();
-        private Button _button;
-        private TMP_Text _label;
-        private bool _modelVisible = true;
+        private float[] _authoredOpacity = System.Array.Empty<float>();
+        private Slider _slider;
+        private TMP_Text _valueLabel;
+        private float _opacity;
+        private float _lastVisibleOpacity = 1f;
 
-        public bool ModelVisible => _modelVisible;
+        /// <summary>Opacity the 3DGS slider starts at (0-1).</summary>
+        public const float StartupOpacity = 0f;
+
+        /// <summary>Instance id ("" = the arm slider, "leg" = the leg slider). Several instances can live on one GameObject.</summary>
+        public string Id { get; private set; } = "";
+
+        // Renderer -> owning instance, so two instances never drive the same renderer.
+        private static readonly System.Collections.Generic.Dictionary<GaussianSplatRenderer, GaussianSplatVisibilityToggle> Owners =
+            new System.Collections.Generic.Dictionary<GaussianSplatRenderer, GaussianSplatVisibilityToggle>();
+
+        /// <summary>
+        /// Returns the toggle with this id on <paramref name="host"/>, adding one if needed. Use this (not
+        /// GetComponent) for the arm ("") and the leg ("leg") so the two slider instances stay independent.
+        /// </summary>
+        public static GaussianSplatVisibilityToggle GetOrAdd(GameObject host, string id)
+        {
+            id = id ?? "";
+            foreach (var t in host.GetComponents<GaussianSplatVisibilityToggle>())
+                if (t.Id == id) return t;
+            var n = host.AddComponent<GaussianSplatVisibilityToggle>();
+            n.Id = id;
+            return n;
+        }
+
+        public bool ModelVisible => _opacity > 0f && _renderers.Length > 0;
+        public float Opacity => _opacity;
         public int RendererCount => _renderers.Length;
 
-        public void Configure(Transform splatRoot, Button button, TMP_Text label)
+        public void Configure(Transform splatRoot, Slider slider, TMP_Text valueLabel)
         {
-            if (_button != null)
-                _button.onClick.RemoveListener(ToggleVisibility);
+            if (_slider != null) _slider.onValueChanged.RemoveListener(SetOpacity);
+            _slider = slider;
+            _valueLabel = valueLabel;
 
-            _button = button;
-            _label = label;
+            foreach (var r in _renderers)
+                if (r != null && Owners.TryGetValue(r, out var o) && o == this) Owners.Remove(r);
             _renderers = splatRoot != null
-                ? splatRoot.GetComponentsInChildren<GaussianSplatRenderer>(true)
+                ? System.Array.FindAll(splatRoot.GetComponentsInChildren<GaussianSplatRenderer>(true),
+                    r => r != null && (!Owners.TryGetValue(r, out var o) || o == null || o == this))
                 : System.Array.Empty<GaussianSplatRenderer>();
-            _visibleOpacity = new float[_renderers.Length];
+            foreach (var r in _renderers) Owners[r] = this;
+            _authoredOpacity = new float[_renderers.Length];
 
-            _modelVisible = false;
+            bool anyDrawn = false;
             for (int i = 0; i < _renderers.Length; i++)
             {
                 GaussianSplatRenderer renderer = _renderers[i];
-                if (renderer == null) continue;
+                // 100 % on the slider is the authored opacity (an authored 0 means "hidden",
+                // so it maps to fully opaque instead).
+                _authoredOpacity[i] = renderer.m_OpacityScale > 0f ? renderer.m_OpacityScale : 1f;
+                anyDrawn |= renderer.enabled && renderer.m_OpacityScale > 0f;
+            }
+            _opacity = anyDrawn ? 1f : 0f;
 
-                _visibleOpacity[i] = Mathf.Max(renderer.m_OpacityScale, 0.05f);
-                if (renderer.m_OpacityScale > 0f)
-                    _modelVisible = true;
+            if (_slider != null)
+            {
+                _slider.minValue = 0f;
+                _slider.maxValue = 1f;
+                _slider.wholeNumbers = false;
+                _slider.interactable = _renderers.Length > 0;
+                _slider.SetValueWithoutNotify(_opacity);
+                if (_renderers.Length > 0) _slider.onValueChanged.AddListener(SetOpacity);
             }
 
-            // An absent target is not treated as a visible model. Disable the
-            // control so the operator gets an honest state instead of a no-op.
             if (_renderers.Length == 0)
-            {
-                _modelVisible = false;
-                if (_button != null) _button.interactable = false;
-                Debug.LogWarning("[3DGSVisibility] No Gaussian splat renderers found under the robot arm root.");
-            }
-            else if (_button != null)
-            {
-                _button.interactable = true;
-                _button.onClick.AddListener(ToggleVisibility);
-            }
-
+                Debug.Log("[3DGSVisibility] No Gaussian splat renderers under the robot arm root; " +
+                    "the 3DGS model is not drawn in this scene.");
             RefreshLabel();
-            Debug.Log($"[3DGSVisibility] Bound {_renderers.Length} robot arm splat renderer(s). " +
-                $"Visible={_modelVisible}");
+            Debug.Log($"[3DGSVisibility{(Id.Length > 0 ? ":" + Id : "")}] Bound {_renderers.Length} robot arm splat renderer(s). Opacity={_opacity:P0}");
+            // Startup state: opacity scale = StartupOpacity (0 %), but the renderers stay ENABLED
+            // (never deactivate the arm splats). Only moving the slider uses the enabled=false path.
+            if (_renderers.Length > 0)
+            {
+                _opacity = Mathf.Clamp01(StartupOpacity);
+                for (int i = 0; i < _renderers.Length; i++)
+                    if (_renderers[i] != null) _renderers[i].m_OpacityScale = _authoredOpacity[i] * _opacity;
+                if (_slider != null) _slider.SetValueWithoutNotify(_opacity);
+                RefreshLabel();
+                Debug.Log($"[3DGSVisibility] Startup opacity={_opacity:P0} (renderers left enabled).");
+            }
+            else SetOpacity(_opacity);
         }
 
-        public void ToggleVisibility()
-        {
-            SetVisible(!_modelVisible);
-        }
+        public void SetVisible(bool visible) => SetOpacity(visible ? _lastVisibleOpacity : 0f);
 
-        public void SetVisible(bool visible)
+        public void SetOpacity(float opacity)
         {
-            _modelVisible = visible && _renderers.Length > 0;
+            _opacity = _renderers.Length > 0 ? Mathf.Clamp01(opacity) : 0f;
+            if (_opacity > 0f) _lastVisibleOpacity = _opacity;
 
             for (int i = 0; i < _renderers.Length; i++)
             {
                 GaussianSplatRenderer renderer = _renderers[i];
                 if (renderer == null) continue;
-                renderer.m_OpacityScale = _modelVisible ? _visibleOpacity[i] : 0f;
+                renderer.m_OpacityScale = _authoredOpacity[i] * _opacity;
+                renderer.enabled = _opacity > 0f;
             }
 
+            if (_slider != null) _slider.SetValueWithoutNotify(_opacity);
             RefreshLabel();
-            Debug.Log($"[3DGSVisibility] Robot arm model visible → {_modelVisible}");
         }
 
         private void OnDestroy()
         {
-            if (_button != null)
-                _button.onClick.RemoveListener(ToggleVisibility);
+            foreach (var r in _renderers)
+                if (r != null && Owners.TryGetValue(r, out var o) && o == this) Owners.Remove(r);
+            if (_slider != null) _slider.onValueChanged.RemoveListener(SetOpacity);
         }
 
         private void RefreshLabel()
         {
-            if (_label == null) return;
-            _label.text = _renderers.Length == 0
-                ? "3DGS Model (not found)"
-                : _modelVisible ? "Hide 3DGS Model" : "Show 3DGS Model";
+            if (_valueLabel == null) return;
+            _valueLabel.text = _renderers.Length == 0 ? "n/a" : $"{Mathf.RoundToInt(_opacity * 100f)}%";
         }
     }
 }

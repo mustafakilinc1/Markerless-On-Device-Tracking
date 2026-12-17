@@ -64,13 +64,32 @@ public class ArmCalibrationUIManager : MonoBehaviour
 
     private bool _isUpdating;
 
-    private const string PrefKeyPos = "ArmCalib_Pos";
-    private const string PrefKeyRot = "ArmCalib_Rot";
+    [Tooltip("Namespaces the saved PlayerPrefs offsets, which only fit the arm geometry they " +
+             "were saved against. Change it when the arm geometry changes. Empty = original keys.")]
+    [SerializeField] private string calibrationProfile = "";
+
+    // Per-limb: a target that belongs to the leg rig gets its own keys (arm keys are unchanged).
+    private string EffectiveProfile
+    {
+        get
+        {
+            if (!string.IsNullOrEmpty(calibrationProfile)) return calibrationProfile;
+            var rig = targetArm != null ? targetArm.GetComponentInParent<LimbRig>() : null;
+            return rig != null && rig.limb == Limb.Leg ? (string.IsNullOrEmpty(rig.calibrationProfile) ? "leg" : rig.calibrationProfile) : "";
+        }
+    }
+    private string PrefKeyPos => string.IsNullOrEmpty(EffectiveProfile)
+        ? "ArmCalib_Pos" : $"ArmCalib_{EffectiveProfile}_Pos";
+    private string PrefKeyRot => string.IsNullOrEmpty(EffectiveProfile)
+        ? "ArmCalib_Rot" : $"ArmCalib_{EffectiveProfile}_Rot";
 
     // ── Lifecycle ───────────────────────────────────────────────
 
     void Start()
     {
+        AdaptiveUi.FitButtonLabels(transform);
+        AdaptiveUi.FitSliderRows(transform);
+
         if (targetArm == null)
         {
             Debug.LogError("[ArmCalibration] No target arm assigned!");

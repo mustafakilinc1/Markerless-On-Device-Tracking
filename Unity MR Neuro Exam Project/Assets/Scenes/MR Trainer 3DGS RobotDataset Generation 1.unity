@@ -147,7 +147,7 @@ Transform:
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0.06104851, z: 0, w: 0.99813485}
   m_LocalPosition: {x: -0.014, y: 0, z: -0.114}
-  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_LocalScale: {x: -1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 812235884}
@@ -164,10 +164,11 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: c12d929a7f62c48adbe9ff45c9a33ff0, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  m_Asset: {fileID: 11400000, guid: 231fb7e1c9efb2848ac99c66d10096fe, type: 2}
+  m_Asset: {fileID: 11400000, guid: d259b09a4d5996f45afbdbd8a36c0bae, type: 2}
   m_RenderOrder: 3
   m_SplatScale: 1
   m_OpacityScale: 2
+  m_MinOpacity: 0
   m_SHOrder: 3
   m_SHOnly: 0
   m_SortNthFrame: 1
@@ -212,6 +213,7 @@ MonoBehaviour:
   currentInterpolatedAngle: 0
   positionOffset: {x: 0, y: 0, z: 0}
   rotationOffset: {x: 0, y: 0, z: 0}
+  calibrationProfile: 
 --- !u!1 &96455940
 GameObject:
   m_ObjectHideFlags: 0
@@ -504,8 +506,8 @@ Transform:
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0.06104851, z: 0, w: 0.99813485}
   m_LocalPosition: {x: -0.015, y: 0, z: -0.123}
-  m_LocalScale: {x: 1, y: 1, z: 1}
-  m_ConstrainProportionsScale: 1
+  m_LocalScale: {x: -1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 1398306306}
   m_LocalEulerAnglesHint: {x: 0, y: 7, z: 0}
@@ -524,7 +526,7 @@ MonoBehaviour:
   positionOffset: {x: 0, y: 0, z: 0}
   rotationOffset: {x: 0, y: 0, z: 0}
   scaleOffset: 0
-  forearmTransform: {fileID: 0}
+  calibrationProfile: 
 --- !u!114 &413033300
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -537,10 +539,11 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: c12d929a7f62c48adbe9ff45c9a33ff0, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  m_Asset: {fileID: 11400000, guid: a815d91ee019f6248ba178db6bb82d33, type: 2}
+  m_Asset: {fileID: 11400000, guid: 379d29f8fcae56f408f4e68831e01461, type: 2}
   m_RenderOrder: 1
   m_SplatScale: 1
   m_OpacityScale: 2
+  m_MinOpacity: 0
   m_SHOrder: 3
   m_SHOnly: 0
   m_SortNthFrame: 1
@@ -595,10 +598,10 @@ MonoBehaviour:
   outputResolution: {x: 512, y: 512}
   renderCamera: {fileID: 383199757}
   useQuestCaptureProjection: 1
-  questVerticalFovDeg: 72.9557
-  questProjectionAspect: 1
-  cameraDistance: {x: 0.18, y: 0.8}
-  closeRangeBias: 0.45
+  questVerticalFovDeg: 58.0142
+  questProjectionAspect: 1.3333334
+  cameraDistance: {x: 0.28, y: 0.8}
+  closeRangeBias: 0.2
   closeRangeMax: 0.35
   cameraElevation: {x: -20, y: 75}
   cameraAzimuth: {x: 0, y: 360}
@@ -607,21 +610,23 @@ MonoBehaviour:
   referenceElevationDeg: 8.176197
   azimuthOffsetRange: {x: -90, y: 90}
   elevationOffsetRange: {x: 0, y: 90}
-  fullSphereTailProbability: 0.05
-  lookAtJitterMeters: 0.01
-  empiricalLabelFolder: C:\Users\anonuser\Documents\GitHub\RobotKeypointTraining\datasets\real\v002\labels
+  fullSphereTailProbability: 0.08
+  lookAtJitterMeters: 0.02
+  empiricalLabelFolder: datasets/real/v002/labels
   empiricalPoseStems: 
   replayEmpiricalSequence: 0
   replayEmpiricalCrop: 0
-  empiricalPoseProbability: 1
+  empiricalBaseConvention: 0
+  empiricalPoseProbability: 0.6
   maxEmpiricalSamples: 10000
-  empiricalTranslationJitterMeters: 0
-  empiricalRotationJitterDeg: 0
+  empiricalTranslationJitterMeters: 0.02
+  empiricalRotationJitterDeg: 4
+  replayEmpiricalForearmOffset: 0
   augmentEmpiricalCamera: 1
-  empiricalAzimuthDeltaDeg: {x: -15, y: 15}
-  empiricalElevationDeltaDeg: {x: -9, y: 9}
-  empiricalDistanceScaleRange: {x: 0.6, y: 1.4}
-  empiricalDistanceClampMeters: {x: 0.2, y: 0.75}
+  empiricalAzimuthDeltaDeg: {x: -28, y: 28}
+  empiricalElevationDeltaDeg: {x: -22, y: 22}
+  empiricalDistanceScaleRange: {x: 0.6, y: 1.6}
+  empiricalDistanceClampMeters: {x: 0.28, y: 0.75}
   randomizeEmpiricalHinge: 1
   pairEmpiricalBackground: 0
   referenceRelightingStrength: 0
@@ -631,16 +636,20 @@ MonoBehaviour:
   offAxisProbability: 0.75
   offAxisRadiusFraction: {x: 0, y: 1.1}
   centeredBandFraction: 0.15
-  hingeAngleRange: {x: -140, y: 0}
-  backgroundFolder: C:\Users\anonuser\Documents\GitHub\RobotKeypointTraining\datasets\synthetic\backgrounds
+  hingeAngleRange: {x: -145, y: 5}
+  backgroundFolder: datasets/synthetic/backgrounds
   defaultBackgroundColor: {r: 1, g: 1, b: 1, a: 1}
   useFixedSolidBackground: 0
   backgroundProbability: 1
-  outputRoot: C:\Users\anonuser\Documents\GitHub\RobotKeypointTraining\datasets\synthetic\synthetic-v002-100k-raw
-  generationSeed: 20260816
+  outputRoot: E:\RobotKeypointTraining\datasets\synthetic\v007
+  trainingRepoRoot: 
+  handOccluders: {fileID: 948724382}
+  generationSeed: 20261010
   requireEmptyOutput: 1
   writeGenerationManifest: 1
-  totalFrames: 150000
+  totalFrames: 816000
+  framesPerPart: 10000
+  frameIndexOffset: 0
   mirrorHorizontally: 0
   flipVertically: 0
   exportQaOverlay: 0
@@ -670,11 +679,12 @@ MonoBehaviour:
   cropPadding: 2
   arcCropSamples: 10
   centeredCropFraction: 0.65
-  cropJitterFraction: 0
+  cropJitterFraction: 0.1
   useGpuPipeline: 1
   maxPendingPngWrites: 256
   currentFrame: 0
   isGenerating: 0
+  timingReportInterval: 1000
 --- !u!4 &754758873
 Transform:
   m_ObjectHideFlags: 0
@@ -716,7 +726,7 @@ Transform:
   m_GameObject: {fileID: 812235883}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: -0.016}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
@@ -753,6 +763,79 @@ MonoBehaviour:
   currentInterpolatedAngle: 0
   positionOffset: {x: 0, y: 0, z: 0}
   rotationOffset: {x: 0, y: 0, z: 0}
+  calibrationProfile: 
+--- !u!1 &948724381
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 948724383}
+  - component: {fileID: 948724382}
+  m_Layer: 0
+  m_Name: __DataGen Hands__
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &948724382
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 948724381}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3fe95a131e5d1e04bbcc06f4c02a69ec, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::SyntheticHandOccluders
+  rightHandModel: {fileID: 919132149155446097, guid: 56186ccf27ad7864681108ed88349071, type: 3}
+  leftHandModel: {fileID: 919132149155446097, guid: bf7151579c38e2a44be94ba8773876c1, type: 3}
+  handProbability: 0.45
+  secondHandProbability: 0.25
+  hoverProbability: 0.25
+  gripAlongForearm: {x: 0.05, y: 1.05}
+  handLengthFraction: {x: 0.34, y: 0.48}
+  forearmRadiusFraction: {x: 0.14, y: 0.17}
+  hoverDistanceFraction: {x: 0.15, y: 0.6}
+  fingerTiltDeg: 30
+  gripCurlDeg: {x: 35, y: 80}
+  hoverCurlDeg: {x: 0, y: 30}
+  gloveProbability: 0.35
+  skinTones:
+  - {r: 0.98, g: 0.84, b: 0.75, a: 1}
+  - {r: 0.94, g: 0.75, b: 0.62, a: 1}
+  - {r: 0.82, g: 0.62, b: 0.48, a: 1}
+  - {r: 0.66, g: 0.46, b: 0.33, a: 1}
+  - {r: 0.45, g: 0.3, b: 0.2, a: 1}
+  - {r: 0.3, g: 0.2, b: 0.14, a: 1}
+  gloveColors:
+  - {r: 0.3, g: 0.45, b: 0.85, a: 1}
+  - {r: 0.45, g: 0.35, b: 0.75, a: 1}
+  - {r: 0.08, g: 0.08, b: 0.09, a: 1}
+  - {r: 0.92, g: 0.9, b: 0.85, a: 1}
+  ownKeyLight: 1
+  keyLightIntensity: {x: 0.4, y: 1.6}
+  ambientFill: {x: 0.15, y: 0.4}
+--- !u!4 &948724383
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 948724381}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &1398306303
 GameObject:
   m_ObjectHideFlags: 0
@@ -785,7 +868,7 @@ MonoBehaviour:
   positionOffset: {x: 0, y: 0, z: 0}
   rotationOffset: {x: 0, y: 0, z: 0}
   scaleOffset: 0
-  forearmTransform: {fileID: 0}
+  calibrationProfile: 
 --- !u!4 &1398306306
 Transform:
   m_ObjectHideFlags: 0
@@ -794,7 +877,7 @@ Transform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1398306303}
   serializedVersion: 2
-  m_LocalRotation: {x: 1, y: 0, z: 0, w: 0}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
   m_LocalScale: {x: 0.2, y: 0.2, z: 0.2}
   m_ConstrainProportionsScale: 1
@@ -802,7 +885,7 @@ Transform:
   - {fileID: 413033298}
   - {fileID: 812235884}
   m_Father: {fileID: 0}
-  m_LocalEulerAnglesHint: {x: 180, y: 0, z: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &1817965774
 GameObject:
   m_ObjectHideFlags: 0
@@ -841,16 +924,18 @@ MonoBehaviour:
     group: 0
     minConfidence: 0.25
   - name: forearm_tip
-    localPosition: {x: 0, y: 1.27, z: -0.24}
+    localPosition: {x: 0.06, y: -1.66, z: 0.45}
     group: 1
     minConfidence: 0.25
   gizmoBaseTransform: {fileID: 1398306306}
   gizmoHingeTransform: {fileID: 812235884}
-  hingeLocalPivot: {x: 0, y: 0, z: 0.17}
+  hingeLocalPivot: {x: 0, y: 0, z: 0}
   hingeLocalAxis: {x: 1, y: 0, z: 0}
-  hingeMinAngle: -70
+  hingeMinAngle: -140
   hingeMaxAngle: 90
   _baseKeypointScaleOverride: {x: 0, y: 0, z: 0}
+  physicalForearmLengthM: 0.46
+  keypointScaleFollowsDisplayScale: 1
   maxIterations: 4
   convergenceThreshold: 0.001
   minBaseInliers: 3
@@ -910,3 +995,4 @@ SceneRoots:
   - {fileID: 754758873}
   - {fileID: 1817965784}
   - {fileID: 1398306306}
+  - {fileID: 948724383}

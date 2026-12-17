@@ -56,54 +56,83 @@ def soft_argmax(hm, coords):
 
 @torch.no_grad()
 def score(model, loader, thresholds=(3.0, 5.0, 10.0)):
-    """Per-keypoint and overall PCK at several thresholds, plus mean pixel error.
+    """Per-keypoint and overall PCK at several thresholds, plus pixel error, peak height
+    and, for angle models, angle error against the label (BLE on real frames).
 
-    PCK@5 alone hides which keypoint is failing. K0 (tip) converges last and is the
-    usual culprit, so the per-keypoint breakdown is what tells the loop whether to
-    change the data or the loss.
+    Scored on VISIBLE keypoints against the LABEL position, using the model's own
+    in-graph decode (keypoints_norm on device). A hidden keypoint has no location; the
+    pre-10/14 scorer compared it with the crop centre. pck5_all_keypoints_legacy keeps
+    that old definition for comparison with old metrics.json files only.
     """
     model.eval()
-    scale = INPUT_SIZE / HEATMAP_SIZE
-    dists = []
-    peaks = []
-    for imgs, hms in loader:
-        imgs, hms = imgs.to(DEVICE), hms.to(DEVICE)
-        pred = model(imgs)
-        pk = soft_argmax(pred, COORDS)
-        tk = soft_argmax(hms, COORDS)
-        pk_px = (pk + 1) * 0.5 * (HEATMAP_SIZE - 1)
-        tk_px = (tk + 1) * 0.5 * (HEATMAP_SIZE - 1)
-        d = (pk_px - tk_px).pow(2).sum(-1).sqrt() * scale  # (B, K) in input px
-        dists.append(d.cpu().numpy())
-        # Peak height per keypoint: a confident model has sharp peaks. A model that is
-        # "accurate" with peaks near 0 is flat, and the runtime confidence gate will
-        # reject every detection on device even though PCK looks fine here.
-        peaks.append(pred.amax(dim=(2, 3)).cpu().numpy())
+    span = INPUT_SIZE / 2.0 * (HEATMAP_SIZE - 1) / HEATMAP_SIZE   # [-1,1] -> input px
+    dists, peaks, visible, ang_err, ang_true, sig = [], [], [], [], [], []
+    for batch in loader:
+        view = batch["view"].to(DEVICE) if batch["view"].shape[-1] else None
+        out = model.forward_all(batch["image"].to(DEVICE), view)
+        d = (out["keypoints"].float().cpu() - batch["keypoints"]).norm(dim=-1) * span
+        dists.append(d.numpy())
+        visible.append((batch["visible"] > 0.5).numpy())
+        # Peak height per keypoint: a model "accurate" with near-flat peaks would be
+        # rejected by the device confidence gate even though PCK looks fine here.
+        peaks.append(out["heatmaps"].flatten(2).amax(dim=-1).float().cpu().numpy())
+        if "angle" in out:
+            ang_err.append((out["angle"].squeeze(-1).float().cpu() - batch["angle"]).numpy() * 180)
+            ang_true.append(batch["angle"].numpy() * 180)
+            if "angle_log_sigma" in out:
+                sig.append(out["angle_log_sigma"].squeeze(-1).exp().float().cpu().numpy() * 180)
 
     if not dists:
         return None
-
     d = np.concatenate(dists, axis=0)     # (N, K)
     p = np.concatenate(peaks, axis=0)     # (N, K)
+    v = np.concatenate(visible, axis=0)   # (N, K) bool
+    dv = d[v]
+    if dv.size == 0:
+        return None
+
+    def kp_stats(k):
+        dk, pk_ = d[v[:, k], k], p[v[:, k], k]
+        if dk.size == 0:
+            return {"kp": k, "visible_fraction": 0.0, "pck5": None,
+                    "mean_px_error": None, "mean_peak": None}
+        return {"kp": k, "visible_fraction": float(v[:, k].mean()),
+                "pck5": float((dk < 5.0).mean()), "mean_px_error": float(dk.mean()),
+                "mean_peak": float(pk_.mean())}
+
+    per_kp = [kp_stats(k) for k in range(d.shape[1])]
+    kp_peaks = [s["mean_peak"] for s in per_kp if s["mean_peak"] is not None]
     out = {
         "n_samples": int(d.shape[0]),
-        "mean_px_error": float(d.mean()),
-        "median_px_error": float(np.median(d)),
-        "p90_px_error": float(np.percentile(d, 90)),
-        "mean_peak": float(p.mean()),
-        "min_mean_peak_per_kp": float(p.mean(axis=0).min()),
+        "metric_scope": "visible_keypoints_vs_label",
+        "visible_fraction": float(v.mean()),
+        "mean_px_error": float(dv.mean()),
+        "median_px_error": float(np.median(dv)),
+        "p90_px_error": float(np.percentile(dv, 90)),
+        "mean_peak": float(p[v].mean()),
+        "min_mean_peak_per_kp": float(min(kp_peaks)),
+        "pck5_all_keypoints_legacy": float((d < 5.0).mean()),
     }
     for t in thresholds:
-        out[f"pck{int(t)}"] = float((d < t).mean())
-    out["per_keypoint"] = [
-        {
-            "kp": k,
-            "pck5": float((d[:, k] < 5.0).mean()),
-            "mean_px_error": float(d[:, k].mean()),
-            "mean_peak": float(p[:, k].mean()),
-        }
-        for k in range(d.shape[1])
-    ]
+        out[f"pck{int(t)}"] = float((dv < t).mean())
+    out["per_keypoint"] = per_kp
+    if ang_err:
+        e = np.concatenate(ang_err)
+        a = np.concatenate(ang_true)
+        out["angle_mae_deg"] = float(np.abs(e).mean())
+        out["angle_bias_deg"] = float(e.mean())
+        out["angle_p95_deg"] = float(np.percentile(np.abs(e), 95))
+        bins = {}
+        for lo in range(-140, 1, 20):
+            m = (a >= lo) & (a < lo + 20)
+            if m.any():
+                bins[f"{lo}..{lo + 20}"] = {"n": int(m.sum()), "mae": float(np.abs(e[m]).mean()),
+                                           "bias": float(e[m].mean())}
+        out["angle_by_hinge"] = bins
+        if sig:
+            s_ = np.concatenate(sig)
+            out["angle_sigma_mean_deg"] = float(s_.mean())
+            out["angle_within_1sigma"] = float((np.abs(e) <= s_).mean())
     return out
 
 
@@ -137,8 +166,8 @@ def main():
         print(f"ERROR: checkpoint not found: {weights}")
         sys.exit(2)
 
-    from dataset import KeypointHeatmapDataset
-    from fine_tune import RealCropDataset
+    from dataset import KeypointHeatmapDataset, RealCropDataset
+    import training_common as tc
 
     # K comes from the run that produced these weights.
     run_root = rkt_config.metadata_dir_for_checkpoint(weights)
@@ -147,13 +176,12 @@ def main():
     if info_path.exists():
         num_keypoints = json.load(open(info_path)).get("num_keypoints", 3)
 
-    # predict_angle=False here too: the gate always scores the deployed heatmap-only
-    # path, whether or not this checkpoint was trained with the auxiliary angle head.
-    model = KeypointHeatmapNet(num_keypoints=num_keypoints, base_channels=32).to(DEVICE)
-    load_inference_weights(model, torch.load(str(weights), map_location=DEVICE, weights_only=True))
-    if torch.cuda.device_count() > 1:
-        print(f"Using DataParallel across {torch.cuda.device_count()} GPUs")
-        model = torch.nn.DataParallel(model)
+    # The exact trained architecture, every head included: the keypoints scored are the
+    # in-graph decode the device reads as keypoints_norm.
+    state = torch.load(str(weights), map_location="cpu", weights_only=True)
+    num_keypoints = int(state["head.3.weight"].shape[0])
+    model = tc.load_for_export(state, num_keypoints).to(DEVICE)
+    ds_kw = dict(augment=False, return_dict=True, view_dim=model.view_dim)
     print(f"Scoring {weights}  (K={num_keypoints}, device={DEVICE})")
 
     data_root = (rkt_config.resolve_repo_path(args.data_root)
@@ -169,6 +197,8 @@ def main():
                        else gate_config.get("synthetic_val_pck5", 0.85))
     gate_min_peak = (args.gate_min_peak if args.gate_min_peak is not None
                      else gate_config.get("min_keypoint_peak", 0.15))
+    # Optional (gate configs from 10/14 on): angle error vs BLE on the real holdout.
+    gate_holdout_angle = gate_config.get("real_holdout_angle_mae_deg")
 
     results = {
         "weights": str(weights),
@@ -182,7 +212,7 @@ def main():
     if not args.skip_synth:
         syn_val = KeypointHeatmapDataset(data_root, split="val", input_size=INPUT_SIZE,
                                          heatmap_size=HEATMAP_SIZE, heatmap_sigma=HEATMAP_SIGMA,
-                                         augment=False)
+                                         **ds_kw)
         loader = DataLoader(syn_val, batch_size=args.batch_size, shuffle=False,
                             num_workers=args.num_workers, pin_memory=True)
         results["synthetic_val"] = score(model, loader)
@@ -196,12 +226,12 @@ def main():
     if args.real_dir is not None:
         real_dir = rkt_config.resolve_repo_path(args.real_dir)
         results["real_data_root"] = str(real_dir)
-        holdout = RealCropDataset(real_dir, split="test", test_frac=args.test_frac, augment=False)
+        holdout = RealCropDataset(real_dir, split="test", test_frac=args.test_frac, **ds_kw)
         loader = DataLoader(holdout, batch_size=args.batch_size, shuffle=False,
                             num_workers=min(4, args.num_workers), pin_memory=True)
         results["real_holdout"] = score(model, loader)
 
-        real_val = RealCropDataset(real_dir, split="val", test_frac=args.test_frac, augment=False)
+        real_val = RealCropDataset(real_dir, split="val", test_frac=args.test_frac, **ds_kw)
         loader = DataLoader(real_val, batch_size=args.batch_size, shuffle=False,
                             num_workers=min(4, args.num_workers), pin_memory=True)
         results["real_val"] = score(model, loader)
@@ -228,6 +258,9 @@ def main():
     # threshold would then reject everything. Check the weakest keypoint, not the mean.
     gate("min_keypoint_peak", (holdout or synth or {}).get("min_mean_peak_per_kp"), ">=",
          gate_min_peak, "weakest keypoint must still produce a usable peak")
+    if gate_holdout_angle is not None:
+        gate("real_holdout_angle_mae_deg", (holdout or {}).get("angle_mae_deg"), "<=",
+             gate_holdout_angle, "angle vs BLE on frames nothing was selected on")
 
     results["gates"] = gates
     results["passed"] = all(g["status"] != "FAIL" for g in gates)
@@ -248,10 +281,16 @@ def main():
         print(f"{split:>16s}: n={s['n_samples']:<6d} "
               f"PCK@3={s['pck3']:.1%} PCK@5={s['pck5']:.1%} PCK@10={s['pck10']:.1%} "
               f"| err mean={s['mean_px_error']:.2f}px p90={s['p90_px_error']:.2f}px "
-              f"| peak={s['mean_peak']:.3f}")
+              f"| peak={s['mean_peak']:.3f} | legacy all-kp PCK@5={s['pck5_all_keypoints_legacy']:.1%}"
+              + (f" | angle MAE={s['angle_mae_deg']:.2f}deg bias={s['angle_bias_deg']:+.2f}"
+                 if "angle_mae_deg" in s else ""))
         for kp in s["per_keypoint"]:
-            print(f"{'':>18s}K{kp['kp']}: PCK@5={kp['pck5']:.1%} "
-                  f"err={kp['mean_px_error']:.2f}px peak={kp['mean_peak']:.3f}")
+            if kp["pck5"] is None:
+                print(f"{'':>18s}K{kp['kp']}: never visible")
+                continue
+            print(f"{'':>18s}K{kp['kp']}: visible={kp['visible_fraction']:.1%} "
+                  f"PCK@5={kp['pck5']:.1%} err={kp['mean_px_error']:.2f}px "
+                  f"peak={kp['mean_peak']:.3f}")
 
     print()
     for g in gates:

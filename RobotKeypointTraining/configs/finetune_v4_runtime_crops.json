@@ -1,0 +1,47 @@
+{
+  "_why": "2026-11-16 (crop rule agreed with the authors): finetune_v3_crop_robust plus runtime-matched crops. ft_015 (v3) fails the crop-robustness gate on the headset's tracked crop (Unity #9: ArcCropSolver over a +-15 deg window, pad 1.5). Of the re-cropped real frames, 30% now use the headset's own rule (runtime_crop.py): the arc crop, or a tracked window around the true angle +-10 deg (prior error), pad 1.5-2.0, half-width 15 deg (70%, arm still) or U(15,70) deg (arm moving; runtime rule max(15, |rate| x 0.25 s x 1.5), > 30 deg on 15% of 11/11 tracking frames). Runtime crops alone carry the v004 distance-angle correlation back into crop size (Spearman +0.26, recorded +0.25); random squares remove it (+0.03), so they stay the majority. Gate: evaluate_crop_robustness.py --gate recorded,full,tracked1.5 (tracked1.5 = noisy +-10 deg prior).",
+  "_gate": "python scripts/evaluate_crop_robustness.py --model <run>/artifacts/model.onnx --dataset datasets/real/v004_full --gate recorded,full,tracked1.5   (|bias| <= 4 deg per 20-deg bin with n >= 20; retained gain >= 0.90)",
+  "_rotation": "p_recrop_align stays 0 until the runtime rotates its crop forearm-up (BlazePose Rec. 2). Set it to ~0.5 for that model and add aligned2.0 to the gate (--gate recorded,full,aligned2.0).",
+  "mode": "ft",
+  "structured_run": true,
+  "data_root": "datasets/synthetic/v007",
+  "real_data_root": "datasets/real/v004_full",
+  "resume_from": "runs/synth_018/checkpoints/last.pth",
+  "epochs": 20,
+  "learning_rate": 0.0001,
+  "heatmap_sigma": 1.5,
+  "dsnt_lambda": 0.5,
+  "pos_weight": 10.0,
+  "batch_size": 16,
+  "real_frac": 0.5,
+  "test_frac": 0.15,
+  "num_workers": 8,
+  "angle_loss_weight": 0.1,
+  "presence_loss_weight": 0.02,
+  "view_dropout": 0.15,
+  "ema_decay": 0.998,
+  "photometric_strength": 1.0,
+  "real_photometric_strength": 0.35,
+  "augment": {
+    "p_recrop": 0.8,
+    "p_recrop_full": 0.3,
+    "recrop_pad": [
+      1.3,
+      4.0
+    ],
+    "p_recrop_align": 0.0,
+    "p_recrop_runtime": 0.3,
+    "runtime_tracked_share": 0.7,
+    "runtime_window_half_deg": [
+      15.0,
+      70.0
+    ],
+    "runtime_centre_err_deg": 10.0,
+    "runtime_tracked_pad": [
+      1.5,
+      2.0
+    ],
+    "runtime_window_p_still": 0.7
+  },
+  "select_metric": "real_angle_mae_crop_robust"
+}

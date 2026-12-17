@@ -1,0 +1,16 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// @variants: f32 | f16s:STORE_F16 | f16:STORE_F16,MATH_F16 | f16a:STORE_F16,MATH_F16
+// MaxPool k2 s2 on NC4HW4 (unfused fallback; the c4p conv variant fuses this into its epilogue). push: c4, INPUT h, w.
+#include "c4_common.glsl"
+layout(local_size_x = 16, local_size_y = 4, local_size_z = 1) in;
+layout(push_constant) uniform P { int c4; int h; int w; } p;
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { SVEC x[]; };
+layout(std430, set = 0, binding = 1) writeonly restrict buffer Out { SVEC y[]; };
+void main() {
+  int ox = int(gl_GlobalInvocationID.x), oy = int(gl_GlobalInvocationID.y), c = int(gl_GlobalInvocationID.z);
+  int oh = p.h / 2, ow = p.w / 2;
+  if (ox >= ow || oy >= oh) return;
+  int b = (c * p.h + 2 * oy) * p.w + 2 * ox;
+  y[(c * oh + oy) * ow + ox] = st(max(max(ld(x[b]), ld(x[b + 1])), max(ld(x[b + p.w]), ld(x[b + p.w + 1]))));
+}

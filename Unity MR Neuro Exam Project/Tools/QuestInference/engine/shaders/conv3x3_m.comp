@@ -1,0 +1,93 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// @variants: f32 | f16s:STORE_F16 | f16s_i32:STORE_F16,IN_F32
+// Round 3 (Mali-oriented) direct conv3x3 stride1 pad1 + bias (+ReLU) (+fused 2x2 maxpool), NC4HW4, variant c4m / c4mp.
+// Same math and weight layout as conv3x3_c4 with TEXW (weights via a uniform texel buffer, fp32 math), but:
+//   * RM (spec constant 5): output-row multiplier, ROWS = (POOL+1)*RM rows per invocation (more weight reuse per texel fetch);
+//   * no per-element clamp/select: x0..x0+PX-1 are always in range (w % PX == 0), only the two edge columns and the
+//     top/bottom halo rows need a test (scalar ISA: the c4 shader spent ~8 ALU ops per loaded vec4 on bounds);
+//   * running input / weight offsets instead of recomputing (j*h+iy)*w+ix and ((g*ci4+j)*9+tap)*4 per load;
+//   * explicit column FMAs (w0*v.x + w1*v.y + ...) so at most 4 weight vec4 are live (not a whole mat4 per kx).
+// Inputs: f32 = fp32 net; f16s = fp16-stored activations; f16s_i32 = fp32-stored input (--f32-tensors) with fp16 output.
+// fp32 math only (the strict budget rules out fp16 math on c3-c8). No shared memory, no barriers, no subgroup ops.
+#include "c4_common.glsl"
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(constant_id = 2) const int OCB = 1;
+layout(constant_id = 3) const int PX = 4;
+layout(constant_id = 4) const int POOL = 0;
+layout(constant_id = 5) const int RM = 1;
+const int ROWS = (POOL + 1) * RM;
+layout(push_constant) uniform P { int ci4; int co4; int h; int w; int relu; int boff; int writeFull; } p;
+#ifdef IN_F32
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { vec4 xin[]; };
+#define LDI(i) xin[i]
+#else
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { SVEC xin[]; };
+#define LDI(i) ld(xin[i])
+#endif
+layout(set = 0, binding = 1) uniform highp samplerBuffer wbt;
+#define LDW(q) texelFetch(wbt, q)
+layout(std430, set = 0, binding = 2) writeonly restrict buffer Out { SVEC y[]; };
+layout(std430, set = 0, binding = 3) writeonly restrict buffer Pool { SVEC yp[]; };
+
+void main() {
+  int x0 = int(gl_GlobalInvocationID.x) * PX, y0 = int(gl_GlobalInvocationID.y) * ROWS, g0 = int(gl_GlobalInvocationID.z) * OCB;
+  if (x0 >= p.w || y0 >= p.h || g0 >= p.co4) return;
+  vec4 acc[OCB * ROWS * PX];
+  for (int i = 0; i < OCB * ROWS * PX; ++i) acc[i] = vec4(0.0);
+  bool lft = x0 > 0, rgt = x0 + PX < p.w, top = y0 > 0, bot = y0 + ROWS < p.h;
+  int lo = lft ? -1 : 0, hi = rgt ? PX : PX - 1;  // edge-column offsets (clamped to a valid address; value zeroed below)
+  int hw = p.h * p.w, wstride = p.ci4 * 36;       // 36 texels per (group, input group): 9 taps x 4 columns
+  int ib = (y0 - 1) * p.w + x0;                   // input offset of (j, row y0-1, x0)
+  int wq = g0 * wstride;                          // weight texel offset of (g0, j)
+  for (int j = 0; j < p.ci4; ++j) {
+    for (int ky = 0; ky < ROWS + 2; ++ky) {
+      if ((ky == 0 && !top) || (ky == ROWS + 1 && !bot)) continue;
+      int rb = ib + ky * p.w;
+      vec4 r[PX + 2];
+      vec4 a = LDI(rb + lo);
+      r[0] = lft ? a : vec4(0.0);
+      for (int i = 0; i < PX; ++i) r[i + 1] = LDI(rb + i);
+      vec4 b = LDI(rb + hi);
+      r[PX + 1] = rgt ? b : vec4(0.0);
+      for (int ro = 0; ro < ROWS; ++ro) {
+        int ty = ky - ro;
+        if (ty < 0 || ty > 2) continue;
+        for (int k = 0; k < OCB; ++k) {
+          int q = wq + k * wstride + ty * 12;
+          for (int kx = 0; kx < 3; ++kx) {
+            vec4 w0 = LDW(q), w1 = LDW(q + 1), w2 = LDW(q + 2), w3 = LDW(q + 3);
+            q += 4;
+            for (int px = 0; px < PX; ++px) {
+              vec4 v = r[px + kx];
+              int ai = (k * ROWS + ro) * PX + px;
+              acc[ai] = fma(w3, vec4(v.w), fma(w2, vec4(v.z), fma(w1, vec4(v.y), fma(w0, vec4(v.x), acc[ai]))));
+            }
+          }
+        }
+      }
+    }
+    ib += hw;
+    wq += 36;
+  }
+  int oh = p.h / 2, ow = p.w / 2;
+  for (int k = 0; k < OCB; ++k) {
+    int g = g0 + k;
+    vec4 bias = LDW(p.boff + g);
+    for (int i = 0; i < ROWS * PX; ++i) {
+      vec4 v = acc[k * ROWS * PX + i] + bias;
+      if (p.relu != 0) v = max(v, vec4(0.0));
+      acc[k * ROWS * PX + i] = v;
+      if (POOL == 0 || p.writeFull != 0) y[(g * p.h + y0 + i / PX) * p.w + x0 + i % PX] = st(v);
+    }
+    if (POOL != 0) {
+      for (int pr = 0; pr < ROWS / 2; ++pr) {
+        for (int q = 0; q < PX / 2; ++q) {
+          int a = k * ROWS * PX + 2 * pr * PX + 2 * q;
+          vec4 m = max(max(acc[a], acc[a + 1]), max(acc[a + PX], acc[a + PX + 1]));
+          yp[(g * oh + y0 / 2 + pr) * ow + x0 / 2 + q] = st(m);
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,28 @@
+#version 450
+// conv3x3 stride1 pad1 + bias (+ReLU). One invocation per output element. Weights OIHW, bias at wb[boff+co].
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer In { float x[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Wb { float wb[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Out { float y[]; };
+layout(push_constant) uniform P { int cin; int cout; int h; int w; int relu; int boff; } p;
+void main() {
+  int ox = int(gl_GlobalInvocationID.x), oy = int(gl_GlobalInvocationID.y), co = int(gl_WorkGroupID.z);
+  if (ox >= p.w || oy >= p.h) return;
+  float acc = 0.0;
+  int wbase = co * p.cin * 9;
+  for (int ci = 0; ci < p.cin; ++ci) {
+    int xb = ci * p.h * p.w;
+    for (int ky = 0; ky < 3; ++ky) {
+      int iy = oy + ky - 1;
+      if (iy < 0 || iy >= p.h) continue;
+      for (int kx = 0; kx < 3; ++kx) {
+        int ix = ox + kx - 1;
+        if (ix < 0 || ix >= p.w) continue;
+        acc += x[xb + iy * p.w + ix] * wb[wbase + ci * 9 + ky * 3 + kx];
+      }
+    }
+  }
+  acc += wb[p.boff + co];
+  if (p.relu != 0) acc = max(acc, 0.0);
+  y[(co * p.h + oy) * p.w + ox] = acc;
+}

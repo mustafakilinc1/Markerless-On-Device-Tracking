@@ -2,8 +2,8 @@
 #SBATCH --job-name=rkt_verify_data
 #SBATCH --output=verify_datasets_%j.log
 #SBATCH --error=verify_datasets_%j.err
-#SBATCH --partition=<CPU_PARTITION>
-#SBATCH --account=<SLURM_ACCOUNT>
+#SBATCH --partition=<partition>
+#SBATCH --account=<account>
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=2

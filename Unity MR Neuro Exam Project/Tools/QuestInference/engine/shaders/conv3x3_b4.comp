@@ -1,0 +1,137 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// @variants: f32 | t:TEXW | tt:TEXW,TEXIN
+// Round A2 (Adreno): conv3x3 stride1 pad1 + bias (+ReLU) (+fused 2x2 maxpool), NCHW fp32, written in the shape of
+// conv3x3_oc4px4 (the fastest strict Quest kernel): no private arrays with run-time indices, weights read from memory at
+// the point of use (WREG=0) or kept per input channel in registers (WREG=1), scalar input loads (VEC=0, like oc4px4) or
+// vec4 loads (VEC=1). One invocation = OCB groups of 4 output channels x ROWS rows x PX adjacent pixels.
+//   TEXW (variant "b4tw"/"b4twp"): weights through an RGBA32F uniform texel buffer (Adreno TP / L1).
+//   TEXIN (variant "b4t"/"b4tp", with TEXW): activations too, as R32F (scalar) and RGBA32F (vec4) texel buffer views.
+// Accumulation order per output (ci ascending, ky ascending, r0*w0 + r1*w1 + r2*w2) equals oc4px4, so outputs are
+// bit-identical to oc4px4 for every cfg and split (same fp32 op sequence).
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(constant_id = 2) const int OCB = 1;
+layout(constant_id = 3) const int PX = 4;
+layout(constant_id = 4) const int ROWS = 1;
+layout(constant_id = 5) const int POOL = 0;
+layout(constant_id = 6) const int WREG = 0;
+layout(constant_id = 7) const int VEC = 0;
+const int PX4 = PX / 4;
+// ci0/ci1/mode: input-channel split ("Nc" parts, round A2). mode bit0: start from the fp32 partial sums in the output
+// tensor (binding 5 view), bit1: finalize (bias, ReLU, pool, store); without bit1 the raw partial sums are stored.
+layout(push_constant) uniform P { int cin; int cout; int h; int w; int relu; int boff; int writeFull; int ci0; int ci1; int mode; } p;
+#ifdef TEXIN
+layout(set = 0, binding = 0) uniform highp samplerBuffer xt;   // R32F view of the input
+layout(set = 0, binding = 4) uniform highp samplerBuffer xt4;  // RGBA32F view of the same input
+#define LDX(q) texelFetch(xt, q).x
+#define LDX4(q) texelFetch(xt4, q)
+#else
+layout(std430, set = 0, binding = 0) readonly buffer In { float x[]; };
+layout(std430, set = 0, binding = 4) readonly buffer In4 { vec4 x4[]; };
+#define LDX(q) x[q]
+#define LDX4(q) x4[q]
+#endif
+#ifdef TEXW
+layout(set = 0, binding = 1) uniform highp samplerBuffer wt;
+#define LDW(q) texelFetch(wt, q)
+#else
+layout(std430, set = 0, binding = 1) readonly buffer Wb { vec4 wb[]; };
+#define LDW(q) wb[q]
+#endif
+layout(std430, set = 0, binding = 2) writeonly buffer Out { vec4 y4[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer Pool { float yp[]; };
+layout(std430, set = 0, binding = 5) readonly buffer Part { vec4 ypart[]; };
+
+void main() {
+  int ox0 = int(gl_GlobalInvocationID.x) * PX, oy0 = int(gl_GlobalInvocationID.y) * ROWS, g0 = int(gl_WorkGroupID.z) * OCB;
+  if (ox0 >= p.w || oy0 >= p.h) return;
+  int W4 = p.w >> 2, plane = p.h * p.w, xq = ox0 >> 2;
+  bool lok = ox0 > 0, rok = ox0 + PX < p.w;
+  vec4 acc[OCB * ROWS * PX];
+  if ((p.mode & 1) != 0) {  // resume: partial sums of channels [0, ci0) from the previous part (stored channel-major)
+    [[unroll]] for (int k = 0; k < OCB; ++k)
+      [[unroll]] for (int c = 0; c < 4; ++c)
+        [[unroll]] for (int rr = 0; rr < ROWS; ++rr)
+          [[unroll]] for (int q = 0; q < PX4; ++q) {
+            vec4 v = ypart[((4 * (g0 + k) + c) * p.h + oy0 + rr) * W4 + xq + q];
+            int base = k * ROWS * PX + rr * PX + 4 * q;
+            acc[base][c] = v.x; acc[base + 1][c] = v.y; acc[base + 2][c] = v.z; acc[base + 3][c] = v.w;
+          }
+  } else {
+    [[unroll]] for (int i = 0; i < OCB * ROWS * PX; ++i) acc[i] = vec4(0.0);
+  }
+  for (int ci = p.ci0; ci < p.ci1; ++ci) {
+    int xb = ci * plane;
+    vec4 wr[WREG != 0 ? OCB * 9 : 1];
+    if (WREG != 0)
+      [[unroll]] for (int k = 0; k < OCB; ++k)
+        [[unroll]] for (int t = 0; t < 9; ++t) wr[WREG != 0 ? k * 9 + t : 0] = LDW(((g0 + k) * p.cin + ci) * 9 + t);
+    [[unroll]] for (int rr = 0; rr < ROWS; ++rr) {
+      [[unroll]] for (int ky = 0; ky < 3; ++ky) {
+        int iy = oy0 + rr + ky - 1;
+        if (iy >= 0 && iy < p.h) {
+          int rb = xb + iy * p.w + ox0;
+          float r[PX + 2];
+          if (VEC != 0) {
+            r[0] = lok ? LDX(rb - 1) : 0.0;
+            [[unroll]] for (int q = 0; q < PX4; ++q) {
+              vec4 v = LDX4((rb >> 2) + q);
+              r[1 + 4 * q] = v.x; r[2 + 4 * q] = v.y; r[3 + 4 * q] = v.z; r[4 + 4 * q] = v.w;
+            }
+            r[PX + 1] = rok ? LDX(rb + PX) : 0.0;
+          } else {
+            r[0] = lok ? LDX(rb - 1) : 0.0;
+            [[unroll]] for (int j = 1; j <= PX; ++j) r[j] = LDX(rb - 1 + j);
+            r[PX + 1] = rok ? LDX(rb + PX) : 0.0;
+          }
+          [[unroll]] for (int k = 0; k < OCB; ++k) {
+            vec4 w0, w1, w2;
+            if (WREG != 0) {
+              w0 = wr[WREG != 0 ? k * 9 + ky * 3 : 0]; w1 = wr[WREG != 0 ? k * 9 + ky * 3 + 1 : 0]; w2 = wr[WREG != 0 ? k * 9 + ky * 3 + 2 : 0];
+            } else {
+              int wi = ((g0 + k) * p.cin + ci) * 9 + ky * 3;
+              w0 = LDW(wi); w1 = LDW(wi + 1); w2 = LDW(wi + 2);
+            }
+            [[unroll]] for (int xx = 0; xx < PX; ++xx)
+              acc[(k * ROWS + rr) * PX + xx] += r[xx] * w0 + r[xx + 1] * w1 + r[xx + 2] * w2;
+          }
+        }
+      }
+    }
+  }
+  if ((p.mode & 2) == 0) {  // not the last part: store the raw fp32 partial sums
+    [[unroll]] for (int k = 0; k < OCB; ++k)
+      [[unroll]] for (int c = 0; c < 4; ++c)
+        [[unroll]] for (int rr = 0; rr < ROWS; ++rr)
+          [[unroll]] for (int q = 0; q < PX4; ++q) {
+            int base = k * ROWS * PX + rr * PX + 4 * q;
+            y4[((4 * (g0 + k) + c) * p.h + oy0 + rr) * W4 + xq + q] = vec4(acc[base][c], acc[base + 1][c], acc[base + 2][c], acc[base + 3][c]);
+          }
+    return;
+  }
+  int oh = p.h >> 1, ow = p.w >> 1;
+  [[unroll]] for (int k = 0; k < OCB; ++k) {
+    int g = g0 + k;
+    vec4 b = LDW(p.boff + g);
+    [[unroll]] for (int i = 0; i < ROWS * PX; ++i) {
+      vec4 v = acc[k * ROWS * PX + i] + b;
+      acc[k * ROWS * PX + i] = p.relu != 0 ? max(v, vec4(0.0)) : v;
+    }
+    [[unroll]] for (int c = 0; c < 4; ++c) {
+      int ch = 4 * g + c;
+      [[unroll]] for (int rr = 0; rr < ROWS; ++rr) {
+        int base = k * ROWS * PX + rr * PX;
+        if (POOL == 0 || p.writeFull != 0)
+          [[unroll]] for (int q = 0; q < PX4; ++q)
+            y4[(ch * p.h + oy0 + rr) * W4 + xq + q] =
+                vec4(acc[base + 4 * q][c], acc[base + 4 * q + 1][c], acc[base + 4 * q + 2][c], acc[base + 4 * q + 3][c]);
+        if (POOL != 0 && (rr & 1) == 1)
+          [[unroll]] for (int xx = 0; xx < PX; xx += 2) {
+            int b0 = base - PX;
+            float m = max(max(acc[b0 + xx][c], acc[b0 + xx + 1][c]), max(acc[base + xx][c], acc[base + xx + 1][c]));
+            yp[(ch * oh + ((oy0 + rr) >> 1)) * ow + ((ox0 + xx) >> 1)] = m;
+          }
+      }
+    }
+  }
+}

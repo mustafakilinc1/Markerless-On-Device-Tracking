@@ -6,6 +6,7 @@
 
 #if UNITY_EDITOR
 
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -47,6 +48,12 @@ public class SyntheticKeypointDataGeneratorWindow : EditorWindow
     private Vector2 _scrollPos;
     private bool _showAdvanced;
     private string _defaultsStatus;
+
+    // Progress samples (editor time, frame) from the last RateWindowSeconds, for the ETA.
+    private const double RateWindowSeconds = 60.0;
+    private readonly Queue<(double time, int frame)> _rateSamples = new Queue<(double time, int frame)>();
+    private double _lastRateSampleTime;
+    private double _lastRepaintTime;
 
     [MenuItem("Window/MR Trainer/Generate Keypoint Dataset")]
     public static void ShowWindow()
@@ -240,6 +247,8 @@ public class SyntheticKeypointDataGeneratorWindow : EditorWindow
         EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("maxEmpiricalSamples"));
         EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("empiricalTranslationJitterMeters"));
         EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("empiricalRotationJitterDeg"));
+        EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("empiricalBaseConvention"));
+        EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("replayEmpiricalForearmOffset"));
         EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("augmentEmpiricalCamera"));
         if (_serializedGenerator.FindProperty("augmentEmpiricalCamera").boolValue)
         {
@@ -302,6 +311,9 @@ public class SyntheticKeypointDataGeneratorWindow : EditorWindow
         EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("writeGenerationManifest"));
         EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("maxPendingPngWrites"));
         EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("totalFrames"));
+        EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("framesPerPart"));
+        EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("frameIndexOffset"));
+        EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("timingReportInterval"));
         EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("mirrorHorizontally"));
         EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("flipVertically"));
         EditorGUILayout.PropertyField(_serializedGenerator.FindProperty("exportForegroundMask"));
@@ -335,6 +347,11 @@ public class SyntheticKeypointDataGeneratorWindow : EditorWindow
                 {
                     _generator.StopGeneration();
                 }
+
+                EditorGUILayout.Space(5);
+                EditorGUILayout.HelpBox(FormatProgressEstimate(), MessageType.None);
+                if (!string.IsNullOrEmpty(_generator.LastTimingReport))
+                    EditorGUILayout.HelpBox("Per-slot timing: " + _generator.LastTimingReport, MessageType.None);
             }
             else
             {
@@ -363,9 +380,78 @@ public class SyntheticKeypointDataGeneratorWindow : EditorWindow
 
     private void Update()
     {
-        // Repaint during generation for progress bar
-        if (_generator != null && _generator.IsGenerating)
+        if (_generator == null || !_generator.IsGenerating)
+        {
+            _rateSamples.Clear();
+            return;
+        }
+
+        // Sample progress twice a second; the estimate uses only the recent window so it
+        // follows the current speed (output drive load, background apps) rather than the
+        // whole-run average.
+        double now = EditorApplication.timeSinceStartup;
+        int frame = _generator.CurrentFrame;
+        if (_rateSamples.Count > 0 && frame < _rateSamples.Peek().frame)
+            _rateSamples.Clear(); // a new run started
+        if (now - _lastRateSampleTime >= 0.5)
+        {
+            _lastRateSampleTime = now;
+            _rateSamples.Enqueue((now, frame));
+            while (_rateSamples.Count > 2 && now - _rateSamples.Peek().time > RateWindowSeconds)
+                _rateSamples.Dequeue();
+        }
+
+        // Repaint the progress a few times a second, not every editor frame: a full repaint
+        // redraws every settings field and competes with generation for main-thread time.
+        if (now - _lastRepaintTime >= 0.25)
+        {
+            _lastRepaintTime = now;
             Repaint();
+        }
+    }
+
+    /// <summary>Frames per second over the recent sample window, or 0 while still measuring.</summary>
+    private double RecentRate()
+    {
+        if (_rateSamples.Count < 2)
+            return 0;
+        var first = _rateSamples.Peek();
+        var last = first;
+        foreach (var sample in _rateSamples)
+            last = sample;
+        double span = last.time - first.time;
+        return span >= 5.0 ? (last.frame - first.frame) / span : 0;
+    }
+
+    private string FormatProgressEstimate()
+    {
+        int done = _generator.CurrentFrame;
+        int remaining = Mathf.Max(0, _generator.totalFrames - done);
+        double elapsed = (System.DateTime.UtcNow - _generator.GenerationStartedUtc).TotalSeconds;
+        double average = elapsed > 0 ? done / elapsed : 0;
+        double recent = RecentRate();
+
+        string rateLine = recent > 0
+            ? $"Rate: {recent:F1} frames/s (last {RateWindowSeconds:F0} s), {average:F1} average"
+            : $"Rate: measuring... ({average:F1} frames/s average)";
+        double rate = recent > 0 ? recent : average;
+        // Capped (~3 years) so a near-zero rate cannot overflow TimeSpan/DateTime.
+        double secondsLeft = rate > 0 ? System.Math.Min(remaining / rate, 1e8) : 0;
+        string etaLine = rate > 0
+            ? $"Estimated time to finish: {FormatDuration(secondsLeft)} " +
+              $"(around {System.DateTime.Now.AddSeconds(secondsLeft):ddd HH:mm})"
+            : "Estimated time to finish: measuring...";
+        return $"{rateLine}\nElapsed: {FormatDuration(elapsed)}\n{etaLine}";
+    }
+
+    private static string FormatDuration(double seconds)
+    {
+        var t = System.TimeSpan.FromSeconds(System.Math.Max(0.0, seconds));
+        if (t.TotalDays >= 1)
+            return $"{(int)t.TotalDays}d {t.Hours:D2}h {t.Minutes:D2}m";
+        if (t.TotalHours >= 1)
+            return $"{t.Hours}h {t.Minutes:D2}m";
+        return $"{t.Minutes}m {t.Seconds:D2}s";
     }
 
     private void FindOrCreateGenerator()
@@ -465,7 +551,7 @@ public class SyntheticKeypointDataGeneratorWindow : EditorWindow
         }
 
         // Set default output path
-        _generator.outputRoot = @"D:\Unity\RobotKeypointTraining\data";
+        _generator.outputRoot = @"D:\data\RobotKeypointTraining\data";
 
         EditorUtility.SetDirty(_generator);
     }

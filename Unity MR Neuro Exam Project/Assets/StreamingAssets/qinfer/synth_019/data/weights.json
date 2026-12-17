@@ -1,0 +1,394 @@
+{
+ "file": "weights.bin",
+ "total_bytes": 3170048,
+ "align": 256,
+ "dtype": "f32le",
+ "tensors": [
+  {
+   "name": "c1.w",
+   "shape": [
+    32,
+    3,
+    3,
+    3
+   ],
+   "offset": 0,
+   "bytes": 3456,
+   "layer": "c1"
+  },
+  {
+   "name": "c1.b",
+   "shape": [
+    32
+   ],
+   "offset": 3584,
+   "bytes": 128,
+   "layer": "c1"
+  },
+  {
+   "name": "c2.w",
+   "shape": [
+    32,
+    32,
+    3,
+    3
+   ],
+   "offset": 3840,
+   "bytes": 36864,
+   "layer": "c2"
+  },
+  {
+   "name": "c2.b",
+   "shape": [
+    32
+   ],
+   "offset": 40704,
+   "bytes": 128,
+   "layer": "c2"
+  },
+  {
+   "name": "c3.w",
+   "shape": [
+    64,
+    32,
+    3,
+    3
+   ],
+   "offset": 40960,
+   "bytes": 73728,
+   "layer": "c3"
+  },
+  {
+   "name": "c3.b",
+   "shape": [
+    64
+   ],
+   "offset": 114688,
+   "bytes": 256,
+   "layer": "c3"
+  },
+  {
+   "name": "c4.w",
+   "shape": [
+    64,
+    64,
+    3,
+    3
+   ],
+   "offset": 114944,
+   "bytes": 147456,
+   "layer": "c4"
+  },
+  {
+   "name": "c4.b",
+   "shape": [
+    64
+   ],
+   "offset": 262400,
+   "bytes": 256,
+   "layer": "c4"
+  },
+  {
+   "name": "c5.w",
+   "shape": [
+    128,
+    64,
+    3,
+    3
+   ],
+   "offset": 262656,
+   "bytes": 294912,
+   "layer": "c5"
+  },
+  {
+   "name": "c5.b",
+   "shape": [
+    128
+   ],
+   "offset": 557568,
+   "bytes": 512,
+   "layer": "c5"
+  },
+  {
+   "name": "c6.w",
+   "shape": [
+    128,
+    128,
+    3,
+    3
+   ],
+   "offset": 558080,
+   "bytes": 589824,
+   "layer": "c6"
+  },
+  {
+   "name": "c6.b",
+   "shape": [
+    128
+   ],
+   "offset": 1147904,
+   "bytes": 512,
+   "layer": "c6"
+  },
+  {
+   "name": "c7.w",
+   "shape": [
+    128,
+    128,
+    3,
+    3
+   ],
+   "offset": 1148416,
+   "bytes": 589824,
+   "layer": "c7"
+  },
+  {
+   "name": "c7.b",
+   "shape": [
+    128
+   ],
+   "offset": 1738240,
+   "bytes": 512,
+   "layer": "c7"
+  },
+  {
+   "name": "c8.w",
+   "shape": [
+    128,
+    128,
+    3,
+    3
+   ],
+   "offset": 1738752,
+   "bytes": 589824,
+   "layer": "c8"
+  },
+  {
+   "name": "c8.b",
+   "shape": [
+    128
+   ],
+   "offset": 2328576,
+   "bytes": 512,
+   "layer": "c8"
+  },
+  {
+   "name": "c9.w",
+   "shape": [
+    64,
+    192,
+    3,
+    3
+   ],
+   "offset": 2329088,
+   "bytes": 442368,
+   "layer": "c9"
+  },
+  {
+   "name": "c9.b",
+   "shape": [
+    64
+   ],
+   "offset": 2771456,
+   "bytes": 256,
+   "layer": "c9"
+  },
+  {
+   "name": "c10.w",
+   "shape": [
+    64,
+    64,
+    3,
+    3
+   ],
+   "offset": 2771712,
+   "bytes": 147456,
+   "layer": "c10"
+  },
+  {
+   "name": "c10.b",
+   "shape": [
+    64
+   ],
+   "offset": 2919168,
+   "bytes": 256,
+   "layer": "c10"
+  },
+  {
+   "name": "c11.w",
+   "shape": [
+    32,
+    64,
+    3,
+    3
+   ],
+   "offset": 2919424,
+   "bytes": 73728,
+   "layer": "c11"
+  },
+  {
+   "name": "c11.b",
+   "shape": [
+    32
+   ],
+   "offset": 2993152,
+   "bytes": 128,
+   "layer": "c11"
+  },
+  {
+   "name": "up.w",
+   "shape": [
+    128,
+    64,
+    2,
+    2
+   ],
+   "offset": 2993408,
+   "bytes": 131072,
+   "layer": "up"
+  },
+  {
+   "name": "up.b",
+   "shape": [
+    64
+   ],
+   "offset": 3124480,
+   "bytes": 256,
+   "layer": "up"
+  },
+  {
+   "name": "c12.w",
+   "shape": [
+    3,
+    32,
+    1,
+    1
+   ],
+   "offset": 3124736,
+   "bytes": 384,
+   "layer": "c12"
+  },
+  {
+   "name": "c12.b",
+   "shape": [
+    3
+   ],
+   "offset": 3125248,
+   "bytes": 12,
+   "layer": "c12"
+  },
+  {
+   "name": "pres.w",
+   "shape": [
+    3,
+    259
+   ],
+   "offset": 3125504,
+   "bytes": 3108,
+   "layer": "presence_gemm"
+  },
+  {
+   "name": "pres.b",
+   "shape": [
+    3
+   ],
+   "offset": 3128832,
+   "bytes": 12,
+   "layer": "presence_gemm"
+  },
+  {
+   "name": "a0.w",
+   "shape": [
+    64,
+    18
+   ],
+   "offset": 3129088,
+   "bytes": 4608,
+   "layer": "angle_gemm0"
+  },
+  {
+   "name": "a0.b",
+   "shape": [
+    64
+   ],
+   "offset": 3133696,
+   "bytes": 256,
+   "layer": "angle_gemm0"
+  },
+  {
+   "name": "a1.w",
+   "shape": [
+    64,
+    64
+   ],
+   "offset": 3133952,
+   "bytes": 16384,
+   "layer": "angle_gemm1"
+  },
+  {
+   "name": "a1.b",
+   "shape": [
+    64
+   ],
+   "offset": 3150336,
+   "bytes": 256,
+   "layer": "angle_gemm1"
+  },
+  {
+   "name": "a2.w",
+   "shape": [
+    2,
+    64
+   ],
+   "offset": 3150592,
+   "bytes": 512,
+   "layer": "angle_gemm2"
+  },
+  {
+   "name": "a2.b",
+   "shape": [
+    2
+   ],
+   "offset": 3151104,
+   "bytes": 8,
+   "layer": "angle_gemm2"
+  },
+  {
+   "name": "decode_log_beta",
+   "shape": [],
+   "offset": 3151360,
+   "bytes": 4,
+   "layer": "softmax_decode"
+  },
+  {
+   "name": "kp_grid",
+   "shape": [
+    48,
+    48,
+    2
+   ],
+   "offset": 3151616,
+   "bytes": 18432,
+   "layer": "softmax_decode"
+  }
+ ],
+ "constants": {
+  "softmax_beta": 3.1246490478515625,
+  "angle_scale_deg": 180.0,
+  "sigma_a": 4.787491742782046,
+  "sigma_b": -5.886104031450156,
+  "sigma_scale_deg": 180.0,
+  "cos_clip_min": 1e-06,
+  "view_dim": 8,
+  "norm_mean": 0.45,
+  "norm_std": 0.22,
+  "conv_layout": "OIHW fp32, BatchNorm folded (ConvTranspose weight is [Cin,Cout,2,2])",
+  "gemm_layout": "W[out,in], y = x W^T + b",
+  "kp_grid_note": "kp_grid[y][x]=(xs[x],xs[y]), xs=linspace(-1,1,48)"
+ },
+ "source": {
+  "pth": "D:\\data\\Unity MR Neuro Exam Project\\Tools\\QuestInference\\build\\synth019\\last.pth",
+  "sha256": "e7b4e1cb37db12ccbb77a6391efee043cb8b4c9cdbc7beb95a27f5f8431ba92a",
+  "widths": "teacher (base 32)"
+ }
+}

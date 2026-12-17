@@ -1,0 +1,117 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// @variants: f32 | f32_tw:TEXW | f16s:STORE_F16 | f16s_tw:STORE_F16,TEXW | f16s_w32:STORE_F16,W32 | f16s_i32:STORE_F16,IN_F32 | f16s_i32_tw:STORE_F16,IN_F32,TEXW | f16s_i32_w32:STORE_F16,IN_F32,W32
+// Round A: fused Winograd F(4x4,3x3) conv + bias (+ReLU) (+2x2 maxpool), NC4HW4, fp32 math always (strict-safe target).
+// One invocation = one 4x4 output tile x OCB output groups. Per input group j: each of the 6 patch rows is loaded and
+// column-transformed (e = d B, 6 vec4), the 36 e are then row-transformed column by column (V = B^T e) and multiplied
+// into acc[k][pos] += U[g][j][pos] * V[pos] (36 mat4 x vec4 = 576 MACs per 16 outputs vs 2304 direct: 4x fewer; F(2x2)
+// is 2.25x). Output Y = A^T M A. Transform points 0, +-1, +-2, inf (Lavin & Gray); U = G w G^T precomputed in double.
+// Weights SVEC wb[((g*ci4 + j)*36 + pos)*4 + col] (TEXW: texel buffer; W32: fp32 storage buffer), bias wb[boff + g].
+// IN_F32 (--f32-tensors e1a): fp32-stored input in an fp16-storage network.
+// Registers: 36*OCB accumulators + 36 transformed values (vec4). OCB <= 2.
+#include "c4_common.glsl"
+#ifdef MATH_F16
+#error "wg4 is fp32 math only"
+#endif
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(constant_id = 2) const int OCB = 1;
+layout(constant_id = 3) const int POOL = 0;
+layout(push_constant) uniform P { int ci4; int co4; int h; int w; int relu; int boff; int writeFull; } p;
+#ifdef IN_F32
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { vec4 xin[]; };
+#define LDX(q) xin[q]
+#else
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { SVEC xin[]; };
+#define LDX(q) ld(xin[q])
+#endif
+#ifdef TEXW
+layout(set = 0, binding = 1) uniform highp samplerBuffer wbt;
+#define LDW(q) texelFetch(wbt, q)
+#elif defined(W32)
+layout(std430, set = 0, binding = 1) readonly restrict buffer Wb { vec4 wb[]; };
+#define LDW(q) wb[q]
+#else
+layout(std430, set = 0, binding = 1) readonly restrict buffer Wb { SVEC wb[]; };
+#define LDW(q) ld(wb[q])
+#endif
+layout(std430, set = 0, binding = 2) writeonly restrict buffer Out { SVEC y[]; };
+layout(std430, set = 0, binding = 3) writeonly restrict buffer Pool { SVEC yp[]; };
+
+// B^T applied to 6 values (in place): rows of B^T = [4 0 -5 0 1 0; 0 -4 -4 1 1 0; 0 4 -4 -1 1 0; 0 -2 -1 2 1 0; 0 2 -1 -2 1 0; 0 4 0 -5 0 1]
+void bt6(inout vec4 a0, inout vec4 a1, inout vec4 a2, inout vec4 a3, inout vec4 a4, inout vec4 a5) {
+  vec4 t0 = 4.0 * a0 - 5.0 * a2 + a4;
+  vec4 t1 = a3 + a4 - 4.0 * (a1 + a2);
+  vec4 t2 = a4 - a3 + 4.0 * (a1 - a2);
+  vec4 t3 = a4 - a2 + 2.0 * (a3 - a1);
+  vec4 t4 = a4 - a2 - 2.0 * (a3 - a1);
+  vec4 t5 = 4.0 * a1 - 5.0 * a3 + a5;
+  a0 = t0; a1 = t1; a2 = t2; a3 = t3; a4 = t4; a5 = t5;
+}
+
+void main() {
+  int tx = int(gl_GlobalInvocationID.x), ty = int(gl_GlobalInvocationID.y), g0 = int(gl_GlobalInvocationID.z) * OCB;
+  int x0 = 4 * tx, y0 = 4 * ty;
+  if (x0 >= p.w || y0 >= p.h || g0 >= p.co4) return;
+  vec4 acc[OCB * 36];
+  [[unroll]] for (int i = 0; i < OCB * 36; ++i) acc[i] = vec4(0.0);
+  for (int j = 0; j < p.ci4; ++j) {
+    vec4 e[36];
+    [[unroll]] for (int r = 0; r < 6; ++r) {
+      int iy = y0 - 1 + r;
+      bool rok = iy >= 0 && iy < p.h;
+      int rb = (j * p.h + clamp(iy, 0, p.h - 1)) * p.w;
+      [[unroll]] for (int c = 0; c < 6; ++c) {
+        int ix = x0 - 1 + c;
+        vec4 v = vec4(LDX(rb + clamp(ix, 0, p.w - 1)));
+        e[r * 6 + c] = (rok && ix >= 0 && ix < p.w) ? v : vec4(0.0);
+      }
+      bt6(e[r * 6 + 0], e[r * 6 + 1], e[r * 6 + 2], e[r * 6 + 3], e[r * 6 + 4], e[r * 6 + 5]);  // e = d B (row)
+    }
+    [[unroll]] for (int c = 0; c < 6; ++c) {
+      bt6(e[0 * 6 + c], e[1 * 6 + c], e[2 * 6 + c], e[3 * 6 + c], e[4 * 6 + c], e[5 * 6 + c]);  // V = B^T e (column)
+      [[unroll]] for (int k = 0; k < OCB; ++k) {
+        int wi = ((g0 + k) * p.ci4 + j) * 144;
+        [[unroll]] for (int r = 0; r < 6; ++r) {
+          int a = wi + (r * 6 + c) * 4;
+          acc[k * 36 + r * 6 + c] += mat4(vec4(LDW(a)), vec4(LDW(a + 1)), vec4(LDW(a + 2)), vec4(LDW(a + 3))) * e[r * 6 + c];
+        }
+      }
+    }
+  }
+  int oh = p.h / 2, ow = p.w / 2;
+  [[unroll]] for (int k = 0; k < OCB; ++k) {
+    int g = g0 + k;
+    // Y = A^T M A, A^T = [1 1 1 1 1 0; 0 1 -1 2 -2 0; 0 1 1 4 4 0; 0 1 -1 8 -8 1]
+    vec4 s[24];  // [4 rows][6 cols]
+    [[unroll]] for (int c = 0; c < 6; ++c) {
+      vec4 m0 = acc[k * 36 + c], m1 = acc[k * 36 + 6 + c], m2 = acc[k * 36 + 12 + c];
+      vec4 m3 = acc[k * 36 + 18 + c], m4 = acc[k * 36 + 24 + c], m5 = acc[k * 36 + 30 + c];
+      vec4 pa = m1 + m2, ma = m1 - m2, pb = m3 + m4, mb = m3 - m4;
+      s[0 * 6 + c] = m0 + pa + pb;
+      s[1 * 6 + c] = ma + 2.0 * mb;
+      s[2 * 6 + c] = pa + 4.0 * pb;
+      s[3 * 6 + c] = ma + 8.0 * mb + m5;
+    }
+    vec4 b = vec4(LDW(p.boff + g));
+    vec4 o[16];
+    [[unroll]] for (int r = 0; r < 4; ++r) {
+      vec4 m0 = s[r * 6], m1 = s[r * 6 + 1], m2 = s[r * 6 + 2], m3 = s[r * 6 + 3], m4 = s[r * 6 + 4], m5 = s[r * 6 + 5];
+      vec4 pa = m1 + m2, ma = m1 - m2, pb = m3 + m4, mb = m3 - m4;
+      o[r * 4 + 0] = m0 + pa + pb + b;
+      o[r * 4 + 1] = ma + 2.0 * mb + b;
+      o[r * 4 + 2] = pa + 4.0 * pb + b;
+      o[r * 4 + 3] = ma + 8.0 * mb + m5 + b;
+    }
+    [[unroll]] for (int i = 0; i < 16; ++i) {
+      if (p.relu != 0) o[i] = max(o[i], vec4(0.0));
+      if (POOL == 0 || p.writeFull != 0) y[(g * p.h + y0 + (i >> 2)) * p.w + x0 + (i & 3)] = st(FVEC(o[i]));
+    }
+    if (POOL != 0)
+      [[unroll]] for (int q = 0; q < 4; ++q) {
+        int r = (q >> 1) * 2, c = (q & 1) * 2;
+        vec4 m = max(max(o[r * 4 + c], o[r * 4 + c + 1]), max(o[(r + 1) * 4 + c], o[(r + 1) * 4 + c + 1]));
+        yp[(g * oh + 2 * ty + (q >> 1)) * ow + 2 * tx + (q & 1)] = st(FVEC(m));
+      }
+  }
+}

@@ -1,0 +1,64 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// @variants: f32 | f16s:STORE_F16 | f16:STORE_F16,MATH_F16 | f16a:STORE_F16,MATH_F16
+// Fused c12 (1x1 conv 32->3) + head reductions, reading NC4HW4 activations. All head math in fp32.
+// WG 0..2  : keypoint k: logits = b + W[k,:] . hd0[:,i] (kept in shared memory), heatmaps = sigmoid, max logit,
+//            p = softmax(beta*L) over 2304 -> kp_soft, kp = p @ grid. Also writes the plain-fp32 `logits` tensor.
+// WG 3..34 : channel group c4 of e4b [32 groups,24,24]: mean / max over 576 -> presence_mean / presence_max_bott.
+#include "c4_common.glsl"
+#include "head_common.glsl"
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) readonly buffer Hd0 { SVEC D[]; };  // hd0, 8 groups x 2304
+layout(std430, set = 0, binding = 1) readonly buffer E4 { SVEC E[]; };   // e4b, 32 groups x 576
+layout(std430, set = 0, binding = 2) readonly buffer Gr { float G[]; };  // [0,96) c12 W[3][32], [96,99) bias, [128,..) grid [2304][2]
+layout(std430, set = 0, binding = 3) buffer Hd { float H[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Lg { float LO[]; };  // logits [3][2304] fp32
+layout(push_constant) uniform P { float beta; } p;
+shared float sL[2304];
+shared vec4 s0[256], s1[256];
+
+void main() {
+  int g = int(gl_WorkGroupID.x), t = int(gl_LocalInvocationID.x);
+  if (g < 3) {
+    vec4 wk[8];
+    for (int j = 0; j < 8; ++j) wk[j] = vec4(G[g * 32 + 4 * j], G[g * 32 + 4 * j + 1], G[g * 32 + 4 * j + 2], G[g * 32 + 4 * j + 3]);
+    float bk = G[96 + g];
+    float m = -3.0e38;
+    for (int i = t; i < 2304; i += 256) {
+      float l = bk;
+      for (int j = 0; j < 8; ++j) l += dot(vec4(ld(D[j * 2304 + i])), wk[j]);
+      sL[i] = l;
+      LO[g * 2304 + i] = l;
+      H[HM + g * 2304 + i] = sigm(l);
+      m = max(m, l);
+    }
+    s0[t].x = m;
+    barrier();
+    for (int s = 128; s > 0; s >>= 1) { if (t < s) s0[t].x = max(s0[t].x, s0[t + s].x); barrier(); }
+    float mx = s0[0].x;
+    barrier();
+    float zmax = mx * p.beta;
+    vec4 acc = vec4(0.0);
+    for (int i = t; i < 2304; i += 256) {
+      float e = exp(sL[i] * p.beta - zmax);
+      acc += vec4(e, e * G[128 + 2 * i], e * G[128 + 2 * i + 1], 0.0);
+    }
+    s0[t] = acc;
+    barrier();
+    for (int s = 128; s > 0; s >>= 1) { if (t < s) s0[t] += s0[t + s]; barrier(); }
+    float S = s0[0].x;
+    for (int i = t; i < 2304; i += 256) H[KPS + g * 2304 + i] = exp(sL[i] * p.beta - zmax) / S;
+    if (t == 0) { H[KP + 2 * g] = s0[0].y / S; H[KP + 2 * g + 1] = s0[0].z / S; H[PMAXL + g] = mx; }
+  } else {
+    int c = g - 3, base = c * 576;
+    vec4 sm = vec4(0.0), m = vec4(-3.0e38);
+    for (int i = t; i < 576; i += 256) { vec4 v = vec4(ld(E[base + i])); sm += v; m = max(m, v); }
+    s0[t] = sm; s1[t] = m;
+    barrier();
+    for (int s = 128; s > 0; s >>= 1) {
+      if (t < s) { s0[t] += s0[t + s]; s1[t] = max(s1[t], s1[t + s]); }
+      barrier();
+    }
+    if (t < 4) { H[PMEAN + 4 * c + t] = s0[0][t] / 576.0; H[PMAXB + 4 * c + t] = s1[0][t]; }
+  }
+}

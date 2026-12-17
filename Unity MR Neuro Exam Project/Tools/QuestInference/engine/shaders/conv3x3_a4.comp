@@ -1,0 +1,118 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// @variants: f32 | t:TEXIN
+// Round A (Adreno): tunable successor of conv3x3_oc4px4 (NCHW fp32). conv3x3 stride1 pad1 + bias (+ReLU) (+fused 2x2 maxpool).
+// One invocation = OCB groups of 4 output channels x ROWS output rows x PX adjacent pixels (PX multiple of 4).
+// Input rows are read as vec4 (4 pixels per load: PX/4 + 2 loads per row instead of PX + 2 scalars), all 9*OCB weight
+// vec4 of an input channel are loaded once and reused for every row and pixel of the tile.
+//   TEXIN (variant "t"): activations AND weights through RGBA32F uniform texel buffers (texelFetch -> Adreno TP / L1 cache).
+//   SHW > 0: the workgroup stages the weights of SHW input channels in shared memory (cooperative loads, all waves), then
+//            every thread reads them from there. CIU: input-channel loop unroll factor.
+// Weights vec4[G][cin][9] (component c = output channel 4g+c), bias vec4 at wb[boff + g] (same packing as oc4px4).
+// The per-output accumulation order (ci ascending, ky ascending, (r0*w0 + r1*w1) + r2*w2) does not depend on the cfg, so
+// tile changes and dispatch splits are bit-exact (tunesplit).
+// POOL=1 (a4p/a4tp): ROWS and PX even; writes the 2x2 max of the activated tile to binding 3 (full-res only if writeFull).
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(constant_id = 2) const int OCB = 1;
+layout(constant_id = 3) const int PX = 4;
+layout(constant_id = 4) const int ROWS = 1;
+layout(constant_id = 5) const int POOL = 0;
+layout(constant_id = 6) const int CIU = 1;
+layout(constant_id = 7) const int SHW = 0;
+const int CHUNK = SHW > 0 ? SHW : CIU;
+const int SHN = OCB * 9 * (SHW > 0 ? SHW : 1);
+const int PX4 = PX / 4;
+layout(push_constant) uniform P { int cin; int cout; int h; int w; int relu; int boff; int writeFull; } p;
+#ifdef TEXIN
+layout(set = 0, binding = 0) uniform highp samplerBuffer xt;
+layout(set = 0, binding = 1) uniform highp samplerBuffer wt;
+#define LDX(q) texelFetch(xt, q)
+#define LDW(q) texelFetch(wt, q)
+#else
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { vec4 x4[]; };
+layout(std430, set = 0, binding = 1) readonly restrict buffer Wb { vec4 wb[]; };
+#define LDX(q) x4[q]
+#define LDW(q) wb[q]
+#endif
+layout(std430, set = 0, binding = 2) writeonly restrict buffer Out { vec4 y4[]; };
+layout(std430, set = 0, binding = 3) writeonly restrict buffer Pool { float yp[]; };
+shared vec4 wsh[SHN];
+
+void main() {
+  int ox0 = int(gl_GlobalInvocationID.x) * PX, oy0 = int(gl_GlobalInvocationID.y) * ROWS, g0 = int(gl_WorkGroupID.z) * OCB;
+  bool live = ox0 < p.w && oy0 < p.h;
+  if (SHW == 0 && !live) return;
+  int W4 = p.w >> 2, plane4 = p.h * W4, xq = ox0 >> 2;
+  bool lok = ox0 > 0, rok = ox0 + PX < p.w;
+  vec4 acc[OCB * ROWS * PX];
+  [[unroll]] for (int i = 0; i < OCB * ROWS * PX; ++i) acc[i] = vec4(0.0);
+  int lid = int(gl_LocalInvocationIndex), nth = int(gl_WorkGroupSize.x * gl_WorkGroupSize.y);
+  for (int c0 = 0; c0 < p.cin; c0 += CHUNK) {
+    if (SHW > 0) {
+      barrier();
+      for (int i = lid; i < SHN; i += nth) {
+        int k = i / (SHW * 9), r = i - k * (SHW * 9);
+        wsh[i] = LDW(((g0 + k) * p.cin + c0) * 9 + r);
+      }
+      barrier();
+      if (!live) continue;
+    }
+    for (int u0 = 0; u0 < CHUNK; u0 += CIU) {
+      [[unroll]] for (int u1 = 0; u1 < CIU; ++u1) {
+        int ci = c0 + u0 + u1;
+        vec4 wr[OCB * 9];
+        [[unroll]] for (int k = 0; k < OCB; ++k)
+          [[unroll]] for (int t = 0; t < 9; ++t)
+            wr[k * 9 + t] = SHW > 0 ? wsh[(k * SHW + u0 + u1) * 9 + t] : LDW(((g0 + k) * p.cin + ci) * 9 + t);
+        int xb = ci * plane4;
+        [[unroll]] for (int ir = 0; ir < ROWS + 2; ++ir) {
+          int iy = oy0 - 1 + ir;
+          if (iy < 0 || iy >= p.h) continue;
+          int rb = xb + iy * W4 + xq;
+          float r[PX + 2];
+          r[0] = lok ? LDX(rb - 1).w : 0.0;
+          [[unroll]] for (int q = 0; q < PX4; ++q) {
+            vec4 v = LDX(rb + q);
+            r[1 + 4 * q] = v.x; r[2 + 4 * q] = v.y; r[3 + 4 * q] = v.z; r[4 + 4 * q] = v.w;
+          }
+          r[PX + 1] = rok ? LDX(rb + PX4).x : 0.0;
+          [[unroll]] for (int rr = 0; rr < ROWS; ++rr) {
+            int ky = ir - rr;
+            if (ky < 0 || ky > 2) continue;
+            [[unroll]] for (int k = 0; k < OCB; ++k) {
+              vec4 w0 = wr[k * 9 + ky * 3], w1 = wr[k * 9 + ky * 3 + 1], w2 = wr[k * 9 + ky * 3 + 2];
+              [[unroll]] for (int x = 0; x < PX; ++x)
+                acc[(k * ROWS + rr) * PX + x] += r[x] * w0 + r[x + 1] * w1 + r[x + 2] * w2;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (!live) return;
+  int oh = p.h >> 1, ow = p.w >> 1;
+  [[unroll]] for (int k = 0; k < OCB; ++k) {
+    int g = g0 + k;
+    vec4 b = LDW(p.boff + g);
+    [[unroll]] for (int i = 0; i < ROWS * PX; ++i) {
+      vec4 v = acc[k * ROWS * PX + i] + b;
+      acc[k * ROWS * PX + i] = p.relu != 0 ? max(v, vec4(0.0)) : v;
+    }
+    [[unroll]] for (int c = 0; c < 4; ++c) {
+      int ch = 4 * g + c;
+      [[unroll]] for (int rr = 0; rr < ROWS; ++rr) {
+        int base = k * ROWS * PX + rr * PX;
+        if (POOL == 0 || p.writeFull != 0)
+          [[unroll]] for (int q = 0; q < PX4; ++q)
+            y4[(ch * p.h + oy0 + rr) * W4 + xq + q] =
+                vec4(acc[base + 4 * q][c], acc[base + 4 * q + 1][c], acc[base + 4 * q + 2][c], acc[base + 4 * q + 3][c]);
+        if (POOL != 0 && (rr & 1) == 1)
+          [[unroll]] for (int x = 0; x < PX; x += 2) {
+            int b0 = base - PX;
+            float m = max(max(acc[b0 + x][c], acc[b0 + x + 1][c]), max(acc[base + x][c], acc[base + x + 1][c]));
+            yp[(ch * oh + ((oy0 + rr) >> 1)) * ow + ((ox0 + x) >> 1)] = m;
+          }
+      }
+    }
+  }
+}

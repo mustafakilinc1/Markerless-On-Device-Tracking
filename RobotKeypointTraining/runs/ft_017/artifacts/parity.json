@@ -1,0 +1,197 @@
+{
+  "onnx": "/scratch/anonuser/RobotKeypointTraining/runs/ft_017/artifacts/model.onnx",
+  "onnx_sha256": "b9e25edf82cca72ea8041019e36b6bb3486d94e6b18a1908c59f1f9ab3c8c18f",
+  "weights": "/scratch/anonuser/RobotKeypointTraining/runs/ft_017/checkpoints/fine_tuned.pth",
+  "weights_sha256": "205e9cd24d55e7f4bc05c41595d940e6854c32488093fadb9f635eb4172a6d7f",
+  "reference_onnx": "handover/quest3-student-training/teacher.onnx",
+  "reference_onnx_sha256": "08fd5c106023dfbe31ff399f0a4e40f7975c630c5ec6b0a9fbb09fa582b9dee3",
+  "signature": {
+    "inputs": [
+      {
+        "name": "image",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          3,
+          192,
+          192
+        ]
+      },
+      {
+        "name": "view",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          8
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "heatmaps",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          3,
+          48,
+          48
+        ]
+      },
+      {
+        "name": "angle_degrees",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          1
+        ]
+      },
+      {
+        "name": "keypoints_norm",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          "dyn",
+          "dyn"
+        ]
+      },
+      {
+        "name": "presence",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          3
+        ]
+      },
+      {
+        "name": "angle_sigma_degrees",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          1
+        ]
+      }
+    ],
+    "opset": [
+      17
+    ],
+    "ops": [
+      "Add",
+      "Clip",
+      "Concat",
+      "Constant",
+      "Conv",
+      "ConvTranspose",
+      "Div",
+      "Exp",
+      "Gather",
+      "Gemm",
+      "MatMul",
+      "MaxPool",
+      "Mul",
+      "ReduceL2",
+      "ReduceMax",
+      "ReduceMean",
+      "ReduceSum",
+      "Relu",
+      "Reshape",
+      "Shape",
+      "Sigmoid",
+      "Slice",
+      "Softmax",
+      "Sub",
+      "Tanh",
+      "Unsqueeze"
+    ]
+  },
+  "reference_signature_equal": true,
+  "widths": [
+    16,
+    32,
+    64,
+    96,
+    32,
+    48,
+    24
+  ],
+  "gmac_batch1": 0.524820297,
+  "layer_params": 299377,
+  "all_float_initializer_elems": 299378,
+  "n_inputs": 32,
+  "inputs": [
+    "real_val:real_20261018_172729_00147",
+    "real_val:real_20261018_172729_00160",
+    "real_val:real_20261018_172729_00522",
+    "real_val:real_20261018_172729_00537",
+    "real_val:real_20261018_172729_00560",
+    "real_val:real_20261018_172729_00790",
+    "real_val:real_20261018_172729_00828",
+    "real_val:real_20261018_172729_01345",
+    "real_val:real_20261018_172729_01372",
+    "real_val:real_20261018_172729_01752",
+    "real_val:real_20261018_172729_01769",
+    "real_val:real_20261018_172729_01788",
+    "real_val:real_20261018_172729_01803",
+    "real_val:real_20261018_172729_02238",
+    "real_val:real_20261018_172729_02265",
+    "real_val:real_20261018_172729_02282",
+    "real_val:real_20261018_172729_02589",
+    "real_val:real_20261018_172729_02602",
+    "real_val:real_20261018_172729_02619",
+    "real_val:real_20261018_172729_02655",
+    "real_val:real_20261018_172729_02746",
+    "real_val:real_20261018_172729_02772",
+    "real_val:real_20261018_172729_02796",
+    "real_val:real_20261018_172729_02820",
+    "synth_val:part_0006_634869",
+    "synth_val:part_0003_393030",
+    "synth_val:part_0008_869730",
+    "synth_val:part_0008_881036",
+    "synth_val:part_0007_779686",
+    "synth_val:part_0009_971893",
+    "synth_val:part_0003_317363",
+    "synth_val:part_0006_690819"
+  ],
+  "tolerances": {
+    "heatmaps": 0.001,
+    "angle_degrees": 0.05,
+    "keypoints_norm": 0.001,
+    "presence": 0.001,
+    "angle_sigma_degrees": 0.05
+  },
+  "max_abs_diff_onnx_vs_torch": {
+    "heatmaps": 1.4901161193847656e-06,
+    "angle_degrees": 0.000179290771484375,
+    "keypoints_norm": 2.682209014892578e-06,
+    "presence": 2.8312206268310547e-07,
+    "angle_sigma_degrees": 5.054473876953125e-05
+  },
+  "max_abs_diff_reference_onnx_vs_torch": null,
+  "output_ranges": {
+    "heatmaps": [
+      0.0,
+      0.9422165155410767
+    ],
+    "angle_degrees": [
+      -128.30349731445312,
+      3.9600231647491455
+    ],
+    "keypoints_norm": [
+      -0.9088528156280518,
+      0.9785590767860413
+    ],
+    "presence": [
+      0.00010767579078674316,
+      0.9999997615814209
+    ],
+    "angle_sigma_degrees": [
+      2.3071131706237793,
+      16.54850959777832
+    ]
+  },
+  "ort_version": "1.28.0",
+  "torch_version": "2.6.0+cu124",
+  "failures": [],
+  "passed": true,
+  "reference_outputs_npz": "/scratch/anonuser/RobotKeypointTraining/runs/ft_017/artifacts/reference_outputs_fp32.npz",
+  "reference_outputs_npz_sha256": "ec4b7bc1e78ed35be8b2a2cb02ef2a91cc5541587d6b7736d101c966a47d00cb"
+}

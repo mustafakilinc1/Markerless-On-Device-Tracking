@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 33b71fae31e6c7d438e8566dc713e666, type: 3}
+  m_Name: leg_foot
+  m_EditorClassIdentifier: GaussianSplatting::GaussianSplatting.Runtime.GaussianSplatAsset
+  m_FormatVersion: 20231020
+  m_SplatCount: 18376
+  m_BoundsMin: {x: -0.51873213, y: 1.7702421, z: 1.5664567}
+  m_BoundsMax: {x: 0.60581267, y: 2.3170493, z: 2.0472345}
+  m_DataHash:
+    serializedVersion: 2
+    Hash: 50ec264a48ae3f385f6bb36ef539f739
+  m_PosFormat: 2
+  m_ScaleFormat: 2
+  m_SHFormat: 3
+  m_ColorFormat: 2
+  m_PosData: {fileID: 4900000, guid: 427cebec9cd96f545ba4a2b20a66e976, type: 3}
+  m_ColorData: {fileID: 4900000, guid: 273eff9705393a741bd1e5692ad2c788, type: 3}
+  m_OtherData: {fileID: 4900000, guid: 466e277a8184e3c47b8bf0d1f5fc6ba2, type: 3}
+  m_SHData: {fileID: 4900000, guid: dc09d2cb7ed84d042bac44f35b7ae576, type: 3}
+  m_ChunkData: {fileID: 4900000, guid: 3b947ae264cc06e45b74ceec75687569, type: 3}
+  m_Cameras: []

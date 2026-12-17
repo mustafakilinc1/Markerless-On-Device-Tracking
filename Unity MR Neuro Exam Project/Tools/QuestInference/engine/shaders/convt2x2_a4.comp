@@ -1,0 +1,60 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// @variants: f32 | t:TEXIN
+// Round A (Adreno): NCHW fp32 ConvTranspose k2 s2 + bias (+ReLU). One invocation = OCB groups of 4 output channels x
+// PX adjacent input pixels (PX multiple of 4) of one input row -> the 2 x 2*PX output block of each channel.
+// Input read as vec4 (4 pixels per load); weights vec4[G][cin][4 taps] (tap = ky*2+kx, component c = output channel 4g+c),
+// bias vec4 at wb[boff + g]. Output rows are written as vec4. TEXIN: input and weights via RGBA32F uniform texel buffers.
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(constant_id = 2) const int OCB = 1;
+layout(constant_id = 3) const int PX = 4;
+const int PX4 = PX / 4;
+layout(push_constant) uniform P { int cin; int cout; int h; int w; int relu; int boff; } p;
+#ifdef TEXIN
+layout(set = 0, binding = 0) uniform highp samplerBuffer xt;
+layout(set = 0, binding = 1) uniform highp samplerBuffer wt;
+#define LDX(q) texelFetch(xt, q)
+#define LDW(q) texelFetch(wt, q)
+#else
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { vec4 x4[]; };
+layout(std430, set = 0, binding = 1) readonly restrict buffer Wb { vec4 wb[]; };
+#define LDX(q) x4[q]
+#define LDW(q) wb[q]
+#endif
+layout(std430, set = 0, binding = 2) writeonly restrict buffer Out { vec4 y4[]; };
+
+void main() {
+  int ix0 = int(gl_GlobalInvocationID.x) * PX, iy = int(gl_GlobalInvocationID.y), g0 = int(gl_WorkGroupID.z) * OCB;
+  if (ix0 >= p.w || iy >= p.h) return;
+  int W4 = p.w >> 2, plane4 = p.h * W4, xq = ix0 >> 2;
+  vec4 acc[OCB * 4 * PX];  // [k][tap][x]
+  [[unroll]] for (int i = 0; i < OCB * 4 * PX; ++i) acc[i] = vec4(0.0);
+  for (int ci = 0; ci < p.cin; ++ci) {
+    float r[PX];
+    [[unroll]] for (int q = 0; q < PX4; ++q) {
+      vec4 v = LDX(ci * plane4 + iy * W4 + xq + q);
+      r[4 * q] = v.x; r[4 * q + 1] = v.y; r[4 * q + 2] = v.z; r[4 * q + 3] = v.w;
+    }
+    [[unroll]] for (int k = 0; k < OCB; ++k)
+      [[unroll]] for (int t = 0; t < 4; ++t) {
+        vec4 wv = LDW(((g0 + k) * p.cin + ci) * 4 + t);
+        [[unroll]] for (int x = 0; x < PX; ++x) acc[(k * 4 + t) * PX + x] += r[x] * wv;
+      }
+  }
+  int OW = 2 * p.w, OH = 2 * p.h, OW4 = OW >> 2;
+  [[unroll]] for (int k = 0; k < OCB; ++k) {
+    int g = g0 + k;
+    vec4 b = LDW(p.boff + g);
+    [[unroll]] for (int i = 0; i < 4 * PX; ++i) {
+      vec4 v = acc[k * 4 * PX + i] + b;
+      acc[k * 4 * PX + i] = p.relu != 0 ? max(v, vec4(0.0)) : v;
+    }
+    [[unroll]] for (int c = 0; c < 4; ++c)
+      [[unroll]] for (int ky = 0; ky < 2; ++ky) {
+        int row = ((4 * g + c) * OH + 2 * iy + ky) * OW4 + (2 * ix0 >> 2);
+        int t0 = (k * 4 + ky * 2) * PX, t1 = (k * 4 + ky * 2 + 1) * PX;
+        [[unroll]] for (int x = 0; x < PX; x += 2)
+          y4[row + (x >> 1)] = vec4(acc[t0 + x][c], acc[t1 + x][c], acc[t0 + x + 1][c], acc[t1 + x + 1][c]);
+      }
+  }
+}

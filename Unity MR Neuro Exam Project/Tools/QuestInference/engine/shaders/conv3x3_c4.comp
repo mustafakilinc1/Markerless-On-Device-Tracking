@@ -1,0 +1,115 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// @variants: f32 | f16s:STORE_F16 | f16:STORE_F16,MATH_F16 | f32_pl:IN_PLANAR | f16s_pl:IN_PLANAR,STORE_F16 | f16_pl:IN_PLANAR,STORE_F16,MATH_F16 | f16a:STORE_F16,MATH_F16,ACC32 | f16b:STORE_F16,MATH_F16,ACC32,ACC_ROW | f16a_pl:IN_PLANAR,STORE_F16,MATH_F16,ACC32 | f32_t:TEXIN,TEXW | f16s_t:STORE_F16,TEXIN,TEXW | f16_t:STORE_F16,MATH_F16,TEXIN,TEXW | f16a_t:STORE_F16,MATH_F16,ACC32,TEXIN,TEXW | f32_tw:TEXW | f16s_tw:STORE_F16,TEXW | f16_tw:STORE_F16,MATH_F16,TEXW | f16a_tw:STORE_F16,MATH_F16,ACC32,TEXW | f32_pltw:IN_PLANAR,TEXW | f16s_pltw:IN_PLANAR,STORE_F16,TEXW | f16_pltw:IN_PLANAR,STORE_F16,MATH_F16,TEXW | f16a_pltw:IN_PLANAR,STORE_F16,MATH_F16,ACC32,TEXW | f16s_w32:STORE_F16,W32 | f16s_plw32:IN_PLANAR,STORE_F16,W32 | f32_u:UNROLL_HINTS | f16s_u:STORE_F16,UNROLL_HINTS | f16_u:STORE_F16,MATH_F16,UNROLL_HINTS | f32_pl_u:IN_PLANAR,UNROLL_HINTS | f16s_pl_u:IN_PLANAR,STORE_F16,UNROLL_HINTS | f16_pl_u:IN_PLANAR,STORE_F16,MATH_F16,UNROLL_HINTS | f16a_u:STORE_F16,MATH_F16,ACC32,UNROLL_HINTS | f16a_pl_u:IN_PLANAR,STORE_F16,MATH_F16,ACC32,UNROLL_HINTS | f32_t_u:TEXIN,TEXW,UNROLL_HINTS | f16s_t_u:STORE_F16,TEXIN,TEXW,UNROLL_HINTS | f16_t_u:STORE_F16,MATH_F16,TEXIN,TEXW,UNROLL_HINTS | f16a_t_u:STORE_F16,MATH_F16,ACC32,TEXIN,TEXW,UNROLL_HINTS | f32_tw_u:TEXW,UNROLL_HINTS | f16s_tw_u:STORE_F16,TEXW,UNROLL_HINTS | f16_tw_u:STORE_F16,MATH_F16,TEXW,UNROLL_HINTS | f16a_tw_u:STORE_F16,MATH_F16,ACC32,TEXW,UNROLL_HINTS | f32_pltw_u:IN_PLANAR,TEXW,UNROLL_HINTS | f16s_pltw_u:IN_PLANAR,STORE_F16,TEXW,UNROLL_HINTS | f16_pltw_u:IN_PLANAR,STORE_F16,MATH_F16,TEXW,UNROLL_HINTS | f16a_pltw_u:IN_PLANAR,STORE_F16,MATH_F16,ACC32,TEXW,UNROLL_HINTS | f16s_w32_u:STORE_F16,W32,UNROLL_HINTS | f16s_plw32_u:IN_PLANAR,STORE_F16,W32,UNROLL_HINTS | f16s_i32:STORE_F16,IN_F32 | f16s_i32tw:STORE_F16,IN_F32,TEXW | f16s_i32w32:STORE_F16,IN_F32,W32 | f16s_i32_u:STORE_F16,IN_F32,UNROLL_HINTS | f16s_i32tw_u:STORE_F16,IN_F32,TEXW,UNROLL_HINTS | f16s_i32w32_u:STORE_F16,IN_F32,W32,UNROLL_HINTS
+// conv3x3 stride1 pad1 + bias (+ReLU) (+fused 2x2 maxpool), NC4HW4 in/out, register-tiled:
+//   each invocation computes OCB output-channel groups (4 ch each) x ROWS rows x PX adjacent pixels.
+//   POOL=1: ROWS=2 and the 2x2-max of the tile is also written to binding 3 (full-res write only if p.writeFull).
+// Weights: SVEC wb[((g*ci4 + j)*9 + tap)*4 + col] = column col of the 4x4 block (out ch 4g..4g+3) x (in ch 4j+col);
+//   bias at wb[boff + g]. Weight addresses depend only on gl_GlobalInvocationID.z -> uniform (broadcast) within a WG.
+// IN_PLANAR: input is the raw fp32 planar [3][H][W] image (c1), read as one channel group (4th channel = 0).
+// ACC32 (f16a): fp16 multiply-add within one input-channel group (36 MACs per output channel), then the partial sums
+//   are added into fp32 totals: ~97% of the math stays fp16 but the long (up to 1728-term) sums do not accumulate fp16 error.
+// ACC_ROW (f16b, round 5): as ACC32 but flushed into the fp32 totals after every kernel row (12 MACs per output channel,
+//   one input-channel group x 3 taps) instead of after 36: about 3x shorter fp16 sums.
+// No shared memory, no barriers, no subgroup ops: portable to Adreno (wave 64/128) and any subgroup size.
+#include "c4_common.glsl"
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(constant_id = 2) const int OCB = 2;   // output channel groups per invocation
+layout(constant_id = 3) const int PX = 4;    // pixels along x per invocation
+layout(constant_id = 4) const int POOL = 0;  // 1 = fused maxpool2x2 epilogue
+const int ROWS = POOL + 1;
+layout(push_constant) uniform P { int ci4; int co4; int h; int w; int relu; int boff; int writeFull; } p;
+#ifdef IN_PLANAR
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { float xin[]; };
+FVEC ldin(int j, int iy, int ix) {
+  int o = iy * p.w + ix, pl = p.h * p.w;
+  return FVEC(vec4(xin[o], xin[o + pl], xin[o + 2 * pl], 0.0));
+}
+#elif defined(TEXIN)
+layout(set = 0, binding = 0) uniform highp samplerBuffer xin;
+FVEC ldin(int j, int iy, int ix) { return FVEC(texelFetch(xin, (j * p.h + iy) * p.w + ix)); }
+#elif defined(IN_F32)  // round 3 (--f32-tensors): fp32-stored input, output at the fp16 storage precision
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { vec4 xin[]; };
+FVEC ldin(int j, int iy, int ix) { return FVEC(xin[(j * p.h + iy) * p.w + ix]); }
+#else
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { SVEC xin[]; };
+FVEC ldin(int j, int iy, int ix) { return ld(xin[(j * p.h + iy) * p.w + ix]); }
+#endif
+#ifdef TEXW
+layout(set = 0, binding = 1) uniform highp samplerBuffer wbt;
+#define LDW(q) FVEC(texelFetch(wbt, q))
+#elif defined(W32)  // round 2 (--w32): fp32 weights in a storage buffer with fp16 activations (f16s math only)
+layout(std430, set = 0, binding = 1) readonly restrict buffer Wb { vec4 wb[]; };
+#define LDW(q) FVEC(wb[q])
+#else
+layout(std430, set = 0, binding = 1) readonly restrict buffer Wb { SVEC wb[]; };
+#define LDW(q) ld(wb[q])
+#endif
+layout(std430, set = 0, binding = 2) writeonly restrict buffer Out { SVEC y[]; };
+layout(std430, set = 0, binding = 3) writeonly restrict buffer Pool { SVEC yp[]; };
+
+void main() {
+  int x0 = int(gl_GlobalInvocationID.x) * PX, y0 = int(gl_GlobalInvocationID.y) * ROWS, g0 = int(gl_GlobalInvocationID.z) * OCB;
+  if (x0 >= p.w || y0 >= p.h || g0 >= p.co4) return;
+  FVEC acc[OCB * ROWS * PX];
+  UNROLL for (int i = 0; i < OCB * ROWS * PX; ++i) acc[i] = FZERO;
+#ifdef ACC32
+  vec4 tot[OCB * ROWS * PX];
+  UNROLL for (int i = 0; i < OCB * ROWS * PX; ++i) tot[i] = vec4(0.0);
+#endif
+  for (int j = 0; j < p.ci4; ++j) {
+#ifdef ACC32
+    UNROLL for (int i = 0; i < OCB * ROWS * PX; ++i) acc[i] = FZERO;
+#endif
+    UNROLL for (int ky = 0; ky < ROWS + 2; ++ky) {
+      int iy = y0 - 1 + ky;
+      if (iy < 0 || iy >= p.h) continue;
+      FVEC r[PX + 2];
+      UNROLL for (int i = 0; i < PX + 2; ++i) {
+        int ix = x0 - 1 + i;
+        FVEC v = ldin(j, iy, clamp(ix, 0, p.w - 1));  // clamped address, then select: never reads out of bounds
+        r[i] = (ix >= 0 && ix < p.w) ? v : FZERO;
+      }
+      UNROLL for (int ro = 0; ro < ROWS; ++ro) {
+        int ty = ky - ro;
+        if (ty < 0 || ty > 2) continue;
+        UNROLL for (int k = 0; k < OCB; ++k) {
+          int wi = (((g0 + k) * p.ci4 + j) * 9 + ty * 3) * 4;
+          UNROLL for (int kx = 0; kx < 3; ++kx) {
+            int q = wi + kx * 4;
+            FMAT M = FMAT(LDW(q), LDW(q + 1), LDW(q + 2), LDW(q + 3));
+            UNROLL for (int px = 0; px < PX; ++px) acc[(k * ROWS + ro) * PX + px] += M * r[px + kx];
+          }
+        }
+      }
+#ifdef ACC_ROW
+      UNROLL for (int i = 0; i < OCB * ROWS * PX; ++i) { tot[i] += vec4(acc[i]); acc[i] = FZERO; }
+#endif
+    }
+#if defined(ACC32) && !defined(ACC_ROW)
+    UNROLL for (int i = 0; i < OCB * ROWS * PX; ++i) tot[i] += vec4(acc[i]);
+#endif
+  }
+  int oh = p.h / 2, ow = p.w / 2;
+  UNROLL for (int k = 0; k < OCB; ++k) {
+    int g = g0 + k;
+    FVEC b = LDW(p.boff + g);
+    UNROLL for (int i = 0; i < ROWS * PX; ++i) {
+#ifdef ACC32
+      FVEC v = FVEC(tot[k * ROWS * PX + i] + vec4(b));
+#else
+      FVEC v = acc[k * ROWS * PX + i] + b;
+#endif
+      if (p.relu != 0) v = max(v, FZERO);
+      acc[k * ROWS * PX + i] = v;
+      if (POOL == 0 || p.writeFull != 0) y[(g * p.h + y0 + i / PX) * p.w + x0 + i % PX] = st(v);
+    }
+    if (POOL != 0) {
+      UNROLL for (int q = 0; q < PX / 2; ++q) {
+        int a = k * ROWS * PX + 2 * q;
+        FVEC m = max(max(acc[a], acc[a + 1]), max(acc[a + PX], acc[a + PX + 1]));
+        yp[(g * oh + y0 / 2) * ow + x0 / 2 + q] = st(m);
+      }
+    }
+  }
+}

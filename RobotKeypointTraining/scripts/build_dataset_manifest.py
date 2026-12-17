@@ -13,6 +13,54 @@ def atomic_json(path: Path, payload: dict) -> None:
     temp.replace(path)
 
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def package_fingerprint(package_dir: Path) -> dict:
+    """Verify every tar volume of a packages/<id>/ bundle against its .volumes.sha256
+    list and fingerprint the dataset by that list, instead of re-hashing millions of
+    extracted files. Training jobs stage from these same volumes, so they are the
+    dataset; the extracted copy under datasets/ is only the shared-storage fallback."""
+    package_dir = package_dir.resolve()
+    sums = sorted(package_dir.glob("*.volumes.sha256"))
+    index = sorted(package_dir.glob("*.volumes.json"))
+    if len(sums) != 1 or len(index) != 1:
+        raise SystemExit(f"expected one *.volumes.sha256 and one *.volumes.json in {package_dir}")
+    expected = {}
+    for line in sums[0].read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            digest, name = line.split(maxsplit=1)
+            expected[name.strip().lstrip("*")] = digest
+    for name, digest in sorted(expected.items()):
+        h = hashlib.sha256()
+        with (package_dir / name).open("rb") as handle:
+            for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+                h.update(chunk)
+        if h.hexdigest() != digest:
+            raise SystemExit(f"package volume checksum mismatch: {name}")
+        print(f"verified {name}")
+    volumes = json.loads(index[0].read_text(encoding="utf-8"))
+    listing = "".join(f"{expected[n]}  {n}\n" for n in sorted(expected))
+    try:
+        package_path = package_dir.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        package_path = package_dir.as_posix()
+    return {
+        "status": "ready",
+        "fingerprint": "package",
+        "images": volumes["frames"],
+        "labels": volumes["frames"],
+        "backgrounds": 0,
+        "qa": 0,
+        "total_files": volumes["files"],
+        "total_bytes": volumes["bytes"],
+        "inventory_sha256": None,
+        "content_sha256": hashlib.sha256(listing.encode("utf-8")).hexdigest(),
+        "package": {"path": package_path, "volumes": len(expected)},
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("dataset", type=Path, help="Versioned dataset directory.")
@@ -20,15 +68,36 @@ def main() -> None:
                         help="Inventory names and sizes without hashing file contents.")
     parser.add_argument("--verify", action="store_true",
                         help="Compare with the existing full manifest without rewriting it.")
+    parser.add_argument("--from-package", type=Path, default=None, metavar="PACKAGE_DIR",
+                        help="Fingerprint by a verified packages/<id>/ tar bundle instead of "
+                             "hashing every extracted file.")
     args = parser.parse_args()
     if args.quick and args.verify:
         raise SystemExit("--quick and --verify cannot be combined")
+    if args.quick and args.from_package:
+        raise SystemExit("--quick and --from-package cannot be combined")
 
     root = args.dataset.resolve()
     manifest_path = root / "manifest.json"
     if not manifest_path.exists():
         raise SystemExit(f"manifest not found: {manifest_path}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    package_dir = args.from_package
+    if package_dir is None and args.verify and manifest.get("fingerprint") == "package":
+        package_dir = REPO_ROOT / manifest["package"]["path"]
+    if package_dir is not None:
+        generated = package_fingerprint(package_dir)
+        if args.verify:
+            if manifest.get("content_sha256") != generated["content_sha256"]:
+                raise SystemExit("dataset verification FAILED: content_sha256")
+            print(f"Verified {manifest_path} against {package_dir}")
+            return
+        manifest.update(generated)
+        atomic_json(manifest_path, manifest)
+        print(f"Updated {manifest_path} from package {generated['package']['path']}")
+        print(f"frames={generated['images']} status={manifest['status']}")
+        return
 
     categories = ("images", "labels", "backgrounds", "qa")
     files = []

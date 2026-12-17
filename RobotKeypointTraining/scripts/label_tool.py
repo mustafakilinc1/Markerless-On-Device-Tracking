@@ -2,7 +2,7 @@
 Labeling tool for real-device forearm crops captured by ForearmKeypointDetector.
 
 Usage:
-    cd D:/Unity/RobotKeypointTraining
+    cd D:/data/RobotKeypointTraining
     .venv/Scripts/python.exe scripts/label_tool.py path/to/real_captures/
 
 Workflow:

@@ -1,0 +1,44 @@
+{
+  "source_weights": "fine_tuned.pth",
+  "source_weights_sha256": "205e9cd24d55e7f4",
+  "onnx_sha256": "b9e25edf82cca72e",
+  "exported_at": "2026-12-05T01:04:03+00:00",
+  "num_keypoints": 3,
+  "architecture": {
+    "num_keypoints": 3,
+    "base_channels": 16,
+    "widths": [
+      16,
+      32,
+      64,
+      96,
+      32,
+      48,
+      24
+    ],
+    "heatmap_size": 48,
+    "predict_angle": true,
+    "coordinate_angle_head": true,
+    "decode": "softmax",
+    "presence_head": true,
+    "view_dim": 8,
+    "angle_uncertainty": true,
+    "angle_confidence_inputs": false,
+    "angle_detach": true
+  },
+  "outputs": [
+    "heatmaps",
+    "angle_degrees",
+    "keypoints_norm",
+    "presence",
+    "angle_sigma_degrees"
+  ],
+  "inputs": [
+    "image",
+    "view"
+  ],
+  "student_of": "ft_016_epoch1",
+  "teacher_sha256": "4c86cf78d06236bab9ed1b1dd90a102968cc80d95824075b4bd61c8137ce1382",
+  "fine_tune_select_metric": "real_angle_mae_crop_robust",
+  "fine_tune_best_epoch": 3
+}

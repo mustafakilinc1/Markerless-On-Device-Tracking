@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "dataset_id": "real-v004",
+  "kind": "real",
+  "version": "v004",
+  "status": "ready",
+  "images": 1805,
+  "stereo_pairs": 1798,
+  "labels": 1805,
+  "holdout_seed": 1337,
+  "arm_geometry": "final_robot",
+  "notes": "Ingested from 2 on-device session(s) by scripts/ingest_real_sessions.py; see ingest_report.json. Run scripts/build_dataset_manifest.py to fill in hashes.",
+  "qa": 61,
+  "ingest_options": {
+    "expect_arm": "final_robot",
+    "max_motion_error_deg": 4.0,
+    "note": "4 deg instead of the 2 deg default: at 2 deg only ~200 frames remained between -20 and -100 deg (fast sweeps + ~90 ms camera lag). Re-check key results on a strict 2 deg subset."
+  },
+  "backgrounds": 0,
+  "total_files": 3671,
+  "total_bytes": 509702232,
+  "inventory_sha256": "8192305a1485dcf1e1d77935275c9034255cd010aa2135e633c6e026e2affee8",
+  "content_sha256": "237e7c5ea6f9da67f99c6eabd8aecb2cb6b8baf53388d7d68d244f7621d144d8",
+  "generated_at": "2026-10-19T08:25:46.784244+00:00",
+  "qa_review": {
+    "reviewed_at": "2026-10-19",
+    "overlays_reviewed": 61,
+    "result": "all keypoint markers on the arm, images upright"
+  }
+}

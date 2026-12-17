@@ -75,18 +75,49 @@ public class BleRangeCalibrator : MonoBehaviour
 
     // PlayerPrefs keys, mirroring the MRTrainer.SplatForearm.* convention in
     // TelemetrySplatAvatarController.
-    private const string PrefsRawMin  = "MRTrainer.BleCal.RawMin";
-    private const string PrefsRawMax  = "MRTrainer.BleCal.RawMax";
-    private const string PrefsMult    = "MRTrainer.BleCal.Multiplier";
-    private const string PrefsOffset  = "MRTrainer.BleCal.Offset";
-    private const string PrefsModelMin = "MRTrainer.BleCal.ModelMin";
-    private const string PrefsModelMax = "MRTrainer.BleCal.ModelMax";
-    private const string PrefsInvert  = "MRTrainer.BleCal.Invert";
-    private const string PrefsSamples = "MRTrainer.BleCal.Samples";
-    private const string PrefsAtIso   = "MRTrainer.BleCal.At";
-    private const string PrefsSaved   = "MRTrainer.BleCal.Saved";
-    private const string PrefsNudge   = "MRTrainer.BleCal.ManualOffsetNudgeDeg";
-    private const string PrefsRevision = "MRTrainer.BleCal.Revision";
+    private string PrefsRawMin => PK("RawMin");
+    private string PrefsRawMax => PK("RawMax");
+    private string PrefsMult => PK("Multiplier");
+    private string PrefsOffset => PK("Offset");
+    private string PrefsModelMin => PK("ModelMin");
+    private string PrefsModelMax => PK("ModelMax");
+    private string PrefsInvert => PK("Invert");
+    private string PrefsSamples => PK("Samples");
+    private string PrefsAtIso => PK("At");
+    private string PrefsSaved => PK("Saved");
+    private string PrefsNudge => PK("ManualOffsetNudgeDeg");
+    private string PrefsRevision => PK("Revision");
+
+    // Arm keeps the historical unprefixed keys (saved device calibration survives); the leg is namespaced.
+    private static string PK(string name)
+    {
+        var rig = LimbRigManager.ActiveRigOrNull;
+        return rig != null && rig.limb == Limb.Leg
+            ? $"MRTrainer.BleCal.{(string.IsNullOrEmpty(rig.calibrationProfile) ? "leg" : rig.calibrationProfile)}.{name}"
+            : "MRTrainer.BleCal." + name;
+    }
+
+    private bool _limbStarted;
+
+    private void OnEnable() { LimbRigManager.LimbChanged += OnLimbChanged; }
+    private void OnDisable() { LimbRigManager.LimbChanged -= OnLimbChanged; }
+
+    /// <summary>Per-limb BLE mapping: drop the old limb's sweep state and load the new limb's saved mapping.</summary>
+    private void OnLimbChanged(Limb limb)
+    {
+        var rig = LimbRigManager.ActiveRigOrNull;
+        if (rig == null) return;
+        if (!_limbStarted) { _limbStarted = true; if (limb == Limb.Arm) return; } // startup broadcast, arm: Start() loads it
+        if (state == CalibrationState.Recording) { Unsubscribe(); state = CalibrationState.Idle; }
+        telemetryController = rig.telemetry != null ? rig.telemetry : TelemetrySplatAvatarController.Active;
+        rawMinDeg = rawMaxDeg = lastRawDeg = 0f;
+        sampleCount = 0;
+        _calibratedAtIso = "";
+        state = CalibrationState.Idle;
+        LoadCalibration();
+        RefreshLabels();
+        Debug.Log($"[BleRangeCalibrator] Limb -> {limb}: state={state}, keys '{PrefsSaved}'.");
+    }
 
     // ── Public API ──────────────────────────────────────────
 
@@ -150,6 +181,7 @@ public class BleRangeCalibrator : MonoBehaviour
         float hi   = telemetryController != null ? telemetryController.maxAngleLimit : 0f;
         return "{" +
             $"\"calibrated\":{(IsCalibrated ? "true" : "false")}," +
+            VisionSweepJson() +
             $"\"raw_min_deg\":{rawMinDeg:F4}," +
             $"\"raw_max_deg\":{rawMaxDeg:F4}," +
             $"\"raw_span_deg\":{RawSpanDeg:F4}," +
@@ -164,6 +196,14 @@ public class BleRangeCalibrator : MonoBehaviour
             $"\"sample_count\":{sampleCount}," +
             $"\"calibrated_at\":\"{_calibratedAtIso}\"" +
             "}";
+    }
+
+    private static string VisionSweepJson()
+    {
+        if (!VisionSweepCalibration.TryLoad(LimbRigManager.CurrentLimb, out var s)) return "\"vision_sweep\":null,";
+        var ci = System.Globalization.CultureInfo.InvariantCulture;
+        return string.Format(ci, "\"vision_sweep\":{{\"multiplier\":{0:F6},\"offset\":{1:F6},\"vision_min_deg\":{2:F3},\"vision_max_deg\":{3:F3},\"raw1_deg\":{4:F3},\"raw2_deg\":{5:F3},\"sweeps\":{6},\"residual_median_deg\":{7:F3},\"saved_utc\":\"{8}\",\"source\":\"{9}\"}},",
+            s.multiplier, s.offset, s.visionMin, s.visionMax, s.raw1, s.raw2, s.sweepCount, s.residualMedian, s.savedUtc, s.source);
     }
 
     public void ToggleCalibration()
@@ -208,6 +248,7 @@ public class BleRangeCalibrator : MonoBehaviour
         }
 
         ApplyMapping();
+        VisionSweepCalibration.Clear(LimbRigManager.CurrentLimb, "Calibrate BLE re-run");
         calibrationRevision++;
         state = CalibrationState.Calibrated;
         _calibratedAtIso = DateTime.UtcNow.ToString("o");
@@ -226,6 +267,7 @@ public class BleRangeCalibrator : MonoBehaviour
         if (state == CalibrationState.Calibrated)
         {
             ApplyMapping();
+            VisionSweepCalibration.Clear(LimbRigManager.CurrentLimb, "Flip Direction");
             calibrationRevision++;
             _calibratedAtIso = DateTime.UtcNow.ToString("o");
             SaveCalibration();
@@ -286,7 +328,7 @@ public class BleRangeCalibrator : MonoBehaviour
     private void Awake()
     {
         if (telemetryController == null)
-            telemetryController = FindFirstObjectByType<TelemetrySplatAvatarController>();
+            telemetryController = TelemetrySplatAvatarController.Active;
         if (forearmDetector == null)
             forearmDetector = FindFirstObjectByType<ForearmKeypointDetector>();
     }
@@ -437,6 +479,13 @@ public class BleRangeCalibrator : MonoBehaviour
     }
 
     private void LoadCalibration()
+    {
+        LoadCalibrationCore();
+        // A saved vision-referenced sweep calibration wins over the +/-1 mapping re-derived above.
+        VisionSweepCalibration.TryApply(LimbRigManager.CurrentLimb, telemetryController);
+    }
+
+    private void LoadCalibrationCore()
     {
         manualOffsetNudgeDeg = PlayerPrefs.GetFloat(PrefsNudge, 0f);
         calibrationRevision = PlayerPrefs.GetInt(PrefsRevision, 0);

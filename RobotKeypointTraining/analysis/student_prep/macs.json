@@ -1,0 +1,950 @@
+[
+  {
+    "path": "handover/quest3-student-training/teacher.onnx",
+    "gmac_total": 1.961981961,
+    "gmac_conv": 1.9619758079999996,
+    "layer_params": 787441,
+    "all_float_initializer_elems": 787442,
+    "opset": [
+      17
+    ],
+    "ops": [
+      "Add",
+      "Clip",
+      "Concat",
+      "Constant",
+      "Conv",
+      "ConvTranspose",
+      "Div",
+      "Exp",
+      "Gather",
+      "Gemm",
+      "MatMul",
+      "MaxPool",
+      "Mul",
+      "ReduceL2",
+      "ReduceMax",
+      "ReduceMean",
+      "ReduceSum",
+      "Relu",
+      "Reshape",
+      "Shape",
+      "Sigmoid",
+      "Slice",
+      "Softmax",
+      "Sub",
+      "Tanh",
+      "Unsqueeze"
+    ],
+    "layers": [
+      {
+        "op": "Conv",
+        "name": "/enc1/enc1.0/Conv",
+        "weight": [
+          32,
+          3,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          32,
+          192,
+          192
+        ],
+        "mmac": 31.850496,
+        "params": 896
+      },
+      {
+        "op": "Conv",
+        "name": "/enc1/enc1.3/Conv",
+        "weight": [
+          32,
+          32,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          32,
+          192,
+          192
+        ],
+        "mmac": 339.738624,
+        "params": 9248
+      },
+      {
+        "op": "Conv",
+        "name": "/enc2/enc2.0/Conv",
+        "weight": [
+          64,
+          32,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          64,
+          96,
+          96
+        ],
+        "mmac": 169.869312,
+        "params": 18496
+      },
+      {
+        "op": "Conv",
+        "name": "/enc2/enc2.3/Conv",
+        "weight": [
+          64,
+          64,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          64,
+          96,
+          96
+        ],
+        "mmac": 339.738624,
+        "params": 36928
+      },
+      {
+        "op": "Conv",
+        "name": "/enc3/enc3.0/Conv",
+        "weight": [
+          128,
+          64,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          128,
+          48,
+          48
+        ],
+        "mmac": 169.869312,
+        "params": 73856
+      },
+      {
+        "op": "Conv",
+        "name": "/enc3/enc3.3/Conv",
+        "weight": [
+          128,
+          128,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          128,
+          48,
+          48
+        ],
+        "mmac": 339.738624,
+        "params": 147584
+      },
+      {
+        "op": "Conv",
+        "name": "/enc4/enc4.0/Conv",
+        "weight": [
+          128,
+          128,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          128,
+          24,
+          24
+        ],
+        "mmac": 84.934656,
+        "params": 147584
+      },
+      {
+        "op": "Conv",
+        "name": "/enc4/enc4.3/Conv",
+        "weight": [
+          128,
+          128,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          128,
+          24,
+          24
+        ],
+        "mmac": 84.934656,
+        "params": 147584
+      },
+      {
+        "op": "ConvTranspose",
+        "name": "/up1/ConvTranspose",
+        "weight": [
+          128,
+          64,
+          2,
+          2
+        ],
+        "out": [
+          1,
+          64,
+          48,
+          48
+        ],
+        "mmac": 18.874368,
+        "params": 32832
+      },
+      {
+        "op": "Conv",
+        "name": "/dec1/dec1.0/Conv",
+        "weight": [
+          64,
+          192,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          64,
+          48,
+          48
+        ],
+        "mmac": 254.803968,
+        "params": 110656
+      },
+      {
+        "op": "Conv",
+        "name": "/dec1/dec1.3/Conv",
+        "weight": [
+          64,
+          64,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          64,
+          48,
+          48
+        ],
+        "mmac": 84.934656,
+        "params": 36928
+      },
+      {
+        "op": "Conv",
+        "name": "/head/head.0/Conv",
+        "weight": [
+          32,
+          64,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          32,
+          48,
+          48
+        ],
+        "mmac": 42.467328,
+        "params": 18464
+      },
+      {
+        "op": "Conv",
+        "name": "/head/head.3/Conv",
+        "weight": [
+          3,
+          32,
+          1,
+          1
+        ],
+        "out": [
+          1,
+          3,
+          48,
+          48
+        ],
+        "mmac": 0.221184,
+        "params": 99
+      },
+      {
+        "op": "MatMul",
+        "name": "/MatMul",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          0,
+          0
+        ],
+        "mmac": 0.0
+      },
+      {
+        "op": "Gemm",
+        "name": "/presence_head/Gemm",
+        "weight": [
+          3,
+          259
+        ],
+        "mmac": 0.000777,
+        "params": 780
+      },
+      {
+        "op": "Gemm",
+        "name": "/angle_head/angle_head.0/Gemm",
+        "weight": [
+          64,
+          18
+        ],
+        "mmac": 0.001152,
+        "params": 1216
+      },
+      {
+        "op": "Gemm",
+        "name": "/angle_head/angle_head.2/Gemm",
+        "weight": [
+          64,
+          64
+        ],
+        "mmac": 0.004096,
+        "params": 4160
+      },
+      {
+        "op": "Gemm",
+        "name": "/angle_head/angle_head.4/Gemm",
+        "weight": [
+          2,
+          64
+        ],
+        "mmac": 0.000128,
+        "params": 130
+      }
+    ]
+  },
+  {
+    "path": "runs/ft_017/artifacts/model.onnx",
+    "gmac_total": 0.524820297,
+    "gmac_conv": 0.524814336,
+    "layer_params": 299377,
+    "all_float_initializer_elems": 299378,
+    "opset": [
+      17
+    ],
+    "ops": [
+      "Add",
+      "Clip",
+      "Concat",
+      "Constant",
+      "Conv",
+      "ConvTranspose",
+      "Div",
+      "Exp",
+      "Gather",
+      "Gemm",
+      "MatMul",
+      "MaxPool",
+      "Mul",
+      "ReduceL2",
+      "ReduceMax",
+      "ReduceMean",
+      "ReduceSum",
+      "Relu",
+      "Reshape",
+      "Shape",
+      "Sigmoid",
+      "Slice",
+      "Softmax",
+      "Sub",
+      "Tanh",
+      "Unsqueeze"
+    ],
+    "layers": [
+      {
+        "op": "Conv",
+        "name": "/enc1/enc1.0/Conv",
+        "weight": [
+          16,
+          3,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          16,
+          192,
+          192
+        ],
+        "mmac": 15.925248,
+        "params": 448
+      },
+      {
+        "op": "Conv",
+        "name": "/enc2/enc2.0/Conv",
+        "weight": [
+          32,
+          16,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          32,
+          96,
+          96
+        ],
+        "mmac": 42.467328,
+        "params": 4640
+      },
+      {
+        "op": "Conv",
+        "name": "/enc2/enc2.3/Conv",
+        "weight": [
+          32,
+          32,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          32,
+          96,
+          96
+        ],
+        "mmac": 84.934656,
+        "params": 9248
+      },
+      {
+        "op": "Conv",
+        "name": "/enc3/enc3.0/Conv",
+        "weight": [
+          64,
+          32,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          64,
+          48,
+          48
+        ],
+        "mmac": 42.467328,
+        "params": 18496
+      },
+      {
+        "op": "Conv",
+        "name": "/enc3/enc3.3/Conv",
+        "weight": [
+          64,
+          64,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          64,
+          48,
+          48
+        ],
+        "mmac": 84.934656,
+        "params": 36928
+      },
+      {
+        "op": "Conv",
+        "name": "/enc4/enc4.0/Conv",
+        "weight": [
+          96,
+          64,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          96,
+          24,
+          24
+        ],
+        "mmac": 31.850496,
+        "params": 55392
+      },
+      {
+        "op": "Conv",
+        "name": "/enc4/enc4.3/Conv",
+        "weight": [
+          96,
+          96,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          96,
+          24,
+          24
+        ],
+        "mmac": 47.775744,
+        "params": 83040
+      },
+      {
+        "op": "ConvTranspose",
+        "name": "/up1/ConvTranspose",
+        "weight": [
+          96,
+          32,
+          2,
+          2
+        ],
+        "out": [
+          1,
+          32,
+          48,
+          48
+        ],
+        "mmac": 7.077888,
+        "params": 12320
+      },
+      {
+        "op": "Conv",
+        "name": "/dec1/dec1.0/Conv",
+        "weight": [
+          48,
+          96,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          48,
+          48,
+          48
+        ],
+        "mmac": 95.551488,
+        "params": 41520
+      },
+      {
+        "op": "Conv",
+        "name": "/dec1/dec1.3/Conv",
+        "weight": [
+          48,
+          48,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          48,
+          48,
+          48
+        ],
+        "mmac": 47.775744,
+        "params": 20784
+      },
+      {
+        "op": "Conv",
+        "name": "/head/head.0/Conv",
+        "weight": [
+          24,
+          48,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          24,
+          48,
+          48
+        ],
+        "mmac": 23.887872,
+        "params": 10392
+      },
+      {
+        "op": "Conv",
+        "name": "/head/head.3/Conv",
+        "weight": [
+          3,
+          24,
+          1,
+          1
+        ],
+        "out": [
+          1,
+          3,
+          48,
+          48
+        ],
+        "mmac": 0.165888,
+        "params": 75
+      },
+      {
+        "op": "MatMul",
+        "name": "/MatMul",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          0,
+          0
+        ],
+        "mmac": 0.0
+      },
+      {
+        "op": "Gemm",
+        "name": "/presence_head/Gemm",
+        "weight": [
+          3,
+          195
+        ],
+        "mmac": 0.000585,
+        "params": 588
+      },
+      {
+        "op": "Gemm",
+        "name": "/angle_head/angle_head.0/Gemm",
+        "weight": [
+          64,
+          18
+        ],
+        "mmac": 0.001152,
+        "params": 1216
+      },
+      {
+        "op": "Gemm",
+        "name": "/angle_head/angle_head.2/Gemm",
+        "weight": [
+          64,
+          64
+        ],
+        "mmac": 0.004096,
+        "params": 4160
+      },
+      {
+        "op": "Gemm",
+        "name": "/angle_head/angle_head.4/Gemm",
+        "weight": [
+          2,
+          64
+        ],
+        "mmac": 0.000128,
+        "params": 130
+      }
+    ]
+  },
+  {
+    "path": "runs/ft_018/artifacts/model.onnx",
+    "gmac_total": 0.275711625,
+    "gmac_conv": 0.27570585599999997,
+    "layer_params": 150761,
+    "all_float_initializer_elems": 150762,
+    "opset": [
+      17
+    ],
+    "ops": [
+      "Add",
+      "Clip",
+      "Concat",
+      "Constant",
+      "Conv",
+      "ConvTranspose",
+      "Div",
+      "Exp",
+      "Gather",
+      "Gemm",
+      "MatMul",
+      "MaxPool",
+      "Mul",
+      "ReduceL2",
+      "ReduceMax",
+      "ReduceMean",
+      "ReduceSum",
+      "Relu",
+      "Reshape",
+      "Shape",
+      "Sigmoid",
+      "Slice",
+      "Softmax",
+      "Sub",
+      "Tanh",
+      "Unsqueeze"
+    ],
+    "layers": [
+      {
+        "op": "Conv",
+        "name": "/enc1/enc1.0/Conv",
+        "weight": [
+          12,
+          3,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          12,
+          192,
+          192
+        ],
+        "mmac": 11.943936,
+        "params": 336
+      },
+      {
+        "op": "Conv",
+        "name": "/enc2/enc2.0/Conv",
+        "weight": [
+          24,
+          12,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          24,
+          96,
+          96
+        ],
+        "mmac": 23.887872,
+        "params": 2616
+      },
+      {
+        "op": "Conv",
+        "name": "/enc2/enc2.3/Conv",
+        "weight": [
+          24,
+          24,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          24,
+          96,
+          96
+        ],
+        "mmac": 47.775744,
+        "params": 5208
+      },
+      {
+        "op": "Conv",
+        "name": "/enc3/enc3.0/Conv",
+        "weight": [
+          48,
+          24,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          48,
+          48,
+          48
+        ],
+        "mmac": 23.887872,
+        "params": 10416
+      },
+      {
+        "op": "Conv",
+        "name": "/enc3/enc3.3/Conv",
+        "weight": [
+          48,
+          48,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          48,
+          48,
+          48
+        ],
+        "mmac": 47.775744,
+        "params": 20784
+      },
+      {
+        "op": "Conv",
+        "name": "/enc4/enc4.0/Conv",
+        "weight": [
+          64,
+          48,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          64,
+          24,
+          24
+        ],
+        "mmac": 15.925248,
+        "params": 27712
+      },
+      {
+        "op": "Conv",
+        "name": "/enc4/enc4.3/Conv",
+        "weight": [
+          64,
+          64,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          64,
+          24,
+          24
+        ],
+        "mmac": 21.233664,
+        "params": 36928
+      },
+      {
+        "op": "ConvTranspose",
+        "name": "/up1/ConvTranspose",
+        "weight": [
+          64,
+          24,
+          2,
+          2
+        ],
+        "out": [
+          1,
+          24,
+          48,
+          48
+        ],
+        "mmac": 3.538944,
+        "params": 6168
+      },
+      {
+        "op": "Conv",
+        "name": "/dec1/dec1.0/Conv",
+        "weight": [
+          32,
+          72,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          32,
+          48,
+          48
+        ],
+        "mmac": 47.775744,
+        "params": 20768
+      },
+      {
+        "op": "Conv",
+        "name": "/dec1/dec1.3/Conv",
+        "weight": [
+          32,
+          32,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          32,
+          48,
+          48
+        ],
+        "mmac": 21.233664,
+        "params": 9248
+      },
+      {
+        "op": "Conv",
+        "name": "/head/head.0/Conv",
+        "weight": [
+          16,
+          32,
+          3,
+          3
+        ],
+        "out": [
+          1,
+          16,
+          48,
+          48
+        ],
+        "mmac": 10.616832,
+        "params": 4624
+      },
+      {
+        "op": "Conv",
+        "name": "/head/head.3/Conv",
+        "weight": [
+          3,
+          16,
+          1,
+          1
+        ],
+        "out": [
+          1,
+          3,
+          48,
+          48
+        ],
+        "mmac": 0.110592,
+        "params": 51
+      },
+      {
+        "op": "MatMul",
+        "name": "/MatMul",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          0,
+          0
+        ],
+        "mmac": 0.0
+      },
+      {
+        "op": "Gemm",
+        "name": "/presence_head/Gemm",
+        "weight": [
+          3,
+          131
+        ],
+        "mmac": 0.000393,
+        "params": 396
+      },
+      {
+        "op": "Gemm",
+        "name": "/angle_head/angle_head.0/Gemm",
+        "weight": [
+          64,
+          18
+        ],
+        "mmac": 0.001152,
+        "params": 1216
+      },
+      {
+        "op": "Gemm",
+        "name": "/angle_head/angle_head.2/Gemm",
+        "weight": [
+          64,
+          64
+        ],
+        "mmac": 0.004096,
+        "params": 4160
+      },
+      {
+        "op": "Gemm",
+        "name": "/angle_head/angle_head.4/Gemm",
+        "weight": [
+          2,
+          64
+        ],
+        "mmac": 0.000128,
+        "params": 130
+      }
+    ]
+  }
+]

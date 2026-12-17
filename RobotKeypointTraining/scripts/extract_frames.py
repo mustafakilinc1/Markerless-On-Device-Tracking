@@ -3,7 +3,7 @@ Extract frames from a recorded passthrough-perspective video into
 background images for the synthetic data generator.
 
 Usage:
-    cd D:/Unity/RobotKeypointTraining
+    cd D:/data/RobotKeypointTraining
     .venv/Scripts/python.exe scripts/extract_frames.py path/to/video.mp4 --stride 10
 
 Arguments:

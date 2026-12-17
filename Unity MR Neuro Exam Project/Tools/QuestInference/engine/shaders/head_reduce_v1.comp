@@ -1,0 +1,57 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// WG 0..2  : keypoint k: heatmaps = sigmoid(L), max logit, p = softmax(beta*L) over 2304 -> kp_soft, kp = p @ grid
+// WG 3..3+cb: channel c of e4b [cb,24,24]: mean and max over 576 -> pres_in = [mean(cb) | max(cb) | max logit(3)] at PMEAN
+// (cb = bottleneck channels; the teacher's 128 gives exactly PMEAN / PMAXB / PMAXL)
+#include "head_common.glsl"
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) readonly buffer Lg { float L[]; };
+layout(std430, set = 0, binding = 1) readonly buffer E4 { float E[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Gr { float G[]; };  // kp_grid [2304][2] = (x,y)
+layout(std430, set = 0, binding = 3) buffer Hd { float H[]; };
+layout(push_constant) uniform P { float beta; int cb; } p;
+shared float s0[256], s1[256], s2[256];
+
+void main() {
+  int g = int(gl_WorkGroupID.x), t = int(gl_LocalInvocationID.x);
+  if (g < 3) {
+    int base = g * 2304;
+    float m = -3.0e38;
+    for (int i = t; i < 2304; i += 256) {
+      float l = L[base + i];
+      H[HM + base + i] = sigm(l);
+      m = max(m, l);
+    }
+    s0[t] = m;
+    barrier();
+    for (int s = 128; s > 0; s >>= 1) { if (t < s) s0[t] = max(s0[t], s0[t + s]); barrier(); }
+    float mx = s0[0];
+    barrier();
+    float zmax = mx * p.beta;
+    float se = 0.0, sx = 0.0, sy = 0.0;
+    for (int i = t; i < 2304; i += 256) {
+      float e = exp(L[base + i] * p.beta - zmax);
+      se += e; sx += e * G[2 * i]; sy += e * G[2 * i + 1];
+    }
+    s0[t] = se; s1[t] = sx; s2[t] = sy;
+    barrier();
+    for (int s = 128; s > 0; s >>= 1) {
+      if (t < s) { s0[t] += s0[t + s]; s1[t] += s1[t + s]; s2[t] += s2[t + s]; }
+      barrier();
+    }
+    float S = s0[0];
+    for (int i = t; i < 2304; i += 256) H[KPS + base + i] = exp(L[base + i] * p.beta - zmax) / S;
+    if (t == 0) { H[KP + 2 * g] = s1[0] / S; H[KP + 2 * g + 1] = s2[0] / S; H[PMEAN + 2 * p.cb + g] = mx; }
+  } else {
+    int c = g - 3, base = c * 576;
+    float sm = 0.0, m = -3.0e38;
+    for (int i = t; i < 576; i += 256) { float v = E[base + i]; sm += v; m = max(m, v); }
+    s0[t] = sm; s1[t] = m;
+    barrier();
+    for (int s = 128; s > 0; s >>= 1) {
+      if (t < s) { s0[t] += s0[t + s]; s1[t] = max(s1[t], s1[t + s]); }
+      barrier();
+    }
+    if (t == 0) { H[PMEAN + c] = s0[0] / 576.0; H[PMEAN + p.cb + c] = s1[0]; }
+  }
+}

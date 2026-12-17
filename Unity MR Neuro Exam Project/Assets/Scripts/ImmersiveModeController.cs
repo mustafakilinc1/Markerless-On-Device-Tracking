@@ -34,18 +34,21 @@ public class ImmersiveModeController : MonoBehaviour
     [SerializeField] private List<GameObject> level2Objects = new List<GameObject>();
 
     [Header("Materials")]
-    [Tooltip("All environment materials using the ImmersiveClip shader.")]
+    [Tooltip("Environment materials using the ImmersiveClip shader. Maintained by 'Assign Clipped Materials'; the clip sphere itself is a global shader value, so materials not listed here are clipped too.")]
     [SerializeField] private List<Material> immersiveMaterials = new List<Material>();
 
     [Header("Slider")]
     [Tooltip("UI Slider (0..1) controlling immersion level.")]
     [SerializeField] private Slider immersionSlider;
 
+    /// <summary>The UI immersion slider (its panel hosts the runtime-built patient controls).</summary>
+    public Slider ImmersionUiSlider => immersionSlider;
+
     [Tooltip("3D Slider (0..1) controlling immersion level.")]
     [SerializeField] private XR3DSlider immersion3DSlider;
 
     [Header("Clip Sphere")]
-    [Tooltip("The visible sphere GameObject whose material uses URP_ImmersiveClip shader. Its scale is driven by the clip radius.")]
+    [Tooltip("Proxy sphere that is moved and scaled to match the clip boundary. Its renderer is disabled at runtime: a surface lying exactly on the boundary is always fully faded, so drawing it only cost two full-screen layers of overdraw.")]
     [SerializeField] private Transform sphereTransform;
 
     [Header("Sphere Radii")]
@@ -62,17 +65,43 @@ public class ImmersiveModeController : MonoBehaviour
     [Tooltip("Width of the gradient transparency band at the sphere's edge.")]
     [SerializeField] private float fadeWidth = 0.3f;
 
+    [Tooltip("Reveal the next group's objects while the slider approaches its level boundary.")]
+    [SerializeField] private bool revealNextLevelEarly = true;
+
+    [Tooltip("Radius at the end of the mixed level when the room starts revealing at the full level.")]
+    [SerializeField] private float mixedEndRadius = 1.6f;
+
+    [Tooltip("Slider value (0..1) at which the third group (level 2 objects: the full room) starts appearing, when 'Reveal Next Level Early' is on. The sphere radius curve is unchanged, so it fades in as the sphere grows over it.")]
+    [Range(0f, 1f)]
+    [SerializeField] private float fullGroupRevealSlider = 0.20f;
+
     // Level threshold constants (slider value 0..1)
     private const float LEVEL1_THRESHOLD = 0.33f;
     private const float LEVEL2_THRESHOLD = 0.66f;
 
-    // Cached shader property IDs (avoids per-frame string hash)
-    private static readonly int ClipCenter = Shader.PropertyToID("_ClipCenter");
-    private static readonly int ClipRadius = Shader.PropertyToID("_ClipRadius");
-    private static readonly int ClipFadeWidth = Shader.PropertyToID("_ClipFadeWidth");
+    // Global shader values read by MRNeuro/ImmersiveClip (see Assets/Shaders/ImmersiveClip.hlsl).
+    // Globals rather than per-material values: setting material properties at runtime writes
+    // them into the .mat assets in the Editor (dirtying every immersive material on each play),
+    // and it only reached materials that happened to be in the list.
+    private static readonly int ClipSphere = Shader.PropertyToID("_ImmersiveClipSphere");
+    private static readonly int ClipFadeWidth = Shader.PropertyToID("_ImmersiveClipFadeWidth");
 
     private int currentLevel = -1;
     private float currentRadius;
+    private float lastSliderValue = float.NaN;
+    private Vector3 lastCenter = new Vector3(float.NaN, float.NaN, float.NaN);
+    private bool? level1Active;
+    private bool? level2Active;
+
+    // Environment renderers, collected once. Only those whose bounds reach into the fade band
+    // carry ImmersiveFadeRendererFeature.BandRenderingLayer, so the band's depth and colour
+    // passes skip the rest of the room (fully inside or outside) instead of re-transforming
+    // every mesh twice a frame: the GPU stays free for the vision model.
+    private Renderer[] bandCandidates;
+
+    // The proxy sphere, when assigned, is the clip centre: place it wherever the boundary should
+    // sit (it is only scaled here, never moved). Without it the patient root is the centre.
+    private Transform ClipCenterSource => sphereTransform != null ? sphereTransform : patientRoot;
 
     private void Awake()
     {
@@ -84,6 +113,18 @@ public class ImmersiveModeController : MonoBehaviour
         {
             sphereCollider.enabled = false;
         }
+        if (sphereTransform != null
+            && sphereTransform.TryGetComponent<Renderer>(out var sphereRenderer))
+        {
+            sphereRenderer.enabled = false;
+        }
+    }
+
+    private void OnDestroy()
+    {
+        // Globals outlive the scene: stop clipping so another scene's immersive materials are
+        // not cut by this scene's sphere.
+        Shader.SetGlobalVector(ClipSphere, Vector4.zero);
     }
 
     private void Start()
@@ -127,11 +168,60 @@ public class ImmersiveModeController : MonoBehaviour
 
     private void Update()
     {
-        // If the patient moves (e.g., animated), update clip center each frame
-        if (patientRoot != null && patientRoot.hasChanged)
+        // The patient root follows the tracked robot, so keep the clip centre on it. Compared
+        // against the last applied centre instead of Transform.hasChanged, which is shared
+        // state other scripts may rely on and must not be reset here.
+        if (ClipCenterSource != null && ClipCenterSource.position != lastCenter)
         {
             ApplyClipValues(currentRadius);
-            patientRoot.hasChanged = false;
+        }
+    }
+
+    // After all movement (grabbed equipment, the room following the patient) so the band
+    // tags match this frame's bounds.
+    private void LateUpdate()
+    {
+        if (ClipCenterSource != null)
+            UpdateBandRenderers(lastCenter, currentRadius);
+    }
+
+    private void UpdateBandRenderers(Vector3 center, float radius)
+    {
+        if (bandCandidates == null)
+        {
+            var found = new List<Renderer>();
+            CollectRenderers(level1Objects, found);
+            CollectRenderers(level2Objects, found);
+            bandCandidates = found.ToArray();
+        }
+
+        float inner = Mathf.Max(radius - Mathf.Max(fadeWidth, 0.001f), 0f);
+        float innerSq = inner * inner;
+        float outerSq = radius * radius;
+        const uint bandBit = ImmersiveFadeRendererFeature.BandRenderingLayer;
+        foreach (var r in bandCandidates)
+        {
+            if (r == null || !r.enabled || !r.gameObject.activeInHierarchy)
+                continue;
+            Bounds b = r.bounds;
+            // Band shell = distances [inner, radius]. The box overlaps it when its nearest
+            // point is inside the sphere and its farthest corner is past the inner radius.
+            Vector3 far = Vector3.Max(b.max - center, center - b.min);
+            bool inBand = b.SqrDistance(center) <= outerSq && far.sqrMagnitude >= innerSq;
+            uint mask = r.renderingLayerMask;
+            uint wanted = inBand ? mask | bandBit : mask & ~bandBit;
+            if (wanted != mask)
+                r.renderingLayerMask = wanted;
+        }
+    }
+
+    private static void CollectRenderers(List<GameObject> group, List<Renderer> into)
+    {
+        if (group == null) return;
+        foreach (var obj in group)
+        {
+            if (obj != null)
+                into.AddRange(obj.GetComponentsInChildren<Renderer>(true));
         }
     }
 
@@ -141,6 +231,8 @@ public class ImmersiveModeController : MonoBehaviour
     /// </summary>
     public void Refresh()
     {
+        lastSliderValue = float.NaN;
+        level1Active = level2Active = null;
         if (immersionSlider != null)
         {
             OnSliderChanged(immersionSlider.value);
@@ -151,12 +243,16 @@ public class ImmersiveModeController : MonoBehaviour
 
     private void OnSliderChanged(float sliderValue)
     {
-        // Debug.Log($"[ImmersiveModeController] OnSliderChanged: {sliderValue:F2}", this);
         float t = Mathf.Clamp01(sliderValue);
+        // Both sliders are linked and both notify us, so each drag step arrives twice.
+        if (t == lastSliderValue)
+            return;
+        lastSliderValue = t;
 
         // Determine level and compute interpolated radius
         int newLevel;
         float radius;
+        float transitionRadius = revealNextLevelEarly ? level2Radius : Mathf.Max(level1Radius, mixedEndRadius);
 
         if (t < LEVEL1_THRESHOLD)
         {
@@ -170,14 +266,14 @@ public class ImmersiveModeController : MonoBehaviour
             newLevel = 1;
             // Map 0.33–0.66 → level1Radius → level2Radius
             float localT = (t - LEVEL1_THRESHOLD) / (LEVEL2_THRESHOLD - LEVEL1_THRESHOLD);
-            radius = Mathf.Lerp(level1Radius, level2Radius, localT);
+            radius = Mathf.Lerp(level1Radius, transitionRadius, localT);
         }
         else
         {
             newLevel = 2;
             // Map 0.66–1.00 → level2Radius → slightly beyond for overshoot room
             float localT = (t - LEVEL2_THRESHOLD) / (1.0f - LEVEL2_THRESHOLD);
-            radius = Mathf.Lerp(level2Radius, level2Radius * 1.25f, localT);
+            radius = Mathf.Lerp(transitionRadius, level2Radius * 1.25f, localT);
         }
 
         currentRadius = radius;
@@ -198,15 +294,18 @@ public class ImmersiveModeController : MonoBehaviour
         // Level 0 objects (Patient) are always on
         SetActiveGroup(level0Objects, true);
 
-        // Level 1 objects (Floor/Furniture) should be active as soon as they start to reveal
-        // This allows them to be smoothly clipped in/out by the shader
-        SetActiveGroup(level1Objects, t > 0.001f);
+        bool showMixedGroup = revealNextLevelEarly ? t > 0.001f : t >= LEVEL1_THRESHOLD;
+        bool showFullGroup = revealNextLevelEarly ? t >= fullGroupRevealSlider : t >= LEVEL2_THRESHOLD;
+        SetGroupIfChanged(level1Objects, ref level1Active, showMixedGroup);
+        SetGroupIfChanged(level2Objects, ref level2Active, showFullGroup);
+    }
 
-        // Level 2 objects (Environment) should be active when the sphere grows towards them
-        SetActiveGroup(level2Objects, t > LEVEL1_THRESHOLD);
-
-        // Log only on significant changes or for debugging
-        // Debug.Log($"[ImmersiveModeController] Radius: {currentRadius:F2} - Level: {currentLevel}");
+    // Slider drags call this every frame; only touch the hierarchy when a group actually flips.
+    private static void SetGroupIfChanged(List<GameObject> objects, ref bool? current, bool active)
+    {
+        if (current == active) return;
+        current = active;
+        SetActiveGroup(objects, active);
     }
 
     private static void SetActiveGroup(List<GameObject> objects, bool active)
@@ -233,28 +332,22 @@ public class ImmersiveModeController : MonoBehaviour
 
     private void ApplyClipValues(float radius)
     {
-        if (patientRoot == null)
+        if (ClipCenterSource == null)
         {
             Debug.LogWarning("[ImmersiveModeController] patientRoot is not assigned.", this);
             return;
         }
 
-        Vector3 center = patientRoot.position;
+        Vector3 center = ClipCenterSource.position;
+        lastCenter = center;
 
-        // Update shader properties
-        foreach (Material material in immersiveMaterials)
-        {
-            if (material == null) continue;
-
-            material.SetVector(ClipCenter, center);
-            material.SetFloat(ClipRadius, radius);
-            material.SetFloat(ClipFadeWidth, fadeWidth);
-        }
+        // A zero radius would read as "clipping disabled" in the shader; keep it just above.
+        Shader.SetGlobalVector(ClipSphere, new Vector4(center.x, center.y, center.z, Mathf.Max(radius, 1e-4f)));
+        Shader.SetGlobalFloat(ClipFadeWidth, fadeWidth);
 
         // Move and scale the visual clip sphere mesh to match the clip boundary
         if (sphereTransform != null)
         {
-            sphereTransform.position = center;
             float sphereDiameter = radius * 2f;
             sphereTransform.localScale = new Vector3(sphereDiameter, sphereDiameter, sphereDiameter);
         }
@@ -329,6 +422,7 @@ public class ImmersiveModeController : MonoBehaviour
                         {
                             if (!allUsedImmersiveMaterials.Contains(originalMat))
                                 allUsedImmersiveMaterials.Add(originalMat);
+                            UseShaderRenderQueue(originalMat);
                             continue;
                         }
 
@@ -341,7 +435,8 @@ public class ImmersiveModeController : MonoBehaviour
                         {
                             Material newMat = new Material(originalMat);
                             newMat.shader = clipShader;
-                            
+                            UseShaderRenderQueue(newMat);
+
                             string assetPath = $"{saveFolder}/{originalMat.name}_Immersive.mat";
                             assetPath = AssetDatabase.GenerateUniqueAssetPath(assetPath);
                             AssetDatabase.CreateAsset(newMat, assetPath);
@@ -377,6 +472,7 @@ public class ImmersiveModeController : MonoBehaviour
         }
 
         immersiveMaterials = allUsedImmersiveMaterials;
+        EditorUtility.SetDirty(this);
 
         AssetDatabase.SaveAssets();
         Debug.Log($"Assigned clipping materials. Generated {convertedMaterials.Count} new immersive materials and updated {immersiveMaterials.Count} materials total.", this);
@@ -384,4 +480,15 @@ public class ImmersiveModeController : MonoBehaviour
         Debug.LogWarning("AssignClippedMaterials must be run in the Unity Editor.", this);
 #endif
     }
+
+#if UNITY_EDITOR
+    // Materials copied from transparent originals keep a custom queue (e.g. 3000), which would
+    // override the shader's AlphaTest queue and draw the environment after the splat composite.
+    private static void UseShaderRenderQueue(Material material)
+    {
+        if (material.renderQueue == material.shader.renderQueue) return;
+        material.renderQueue = -1;
+        EditorUtility.SetDirty(material);
+    }
+#endif
 }

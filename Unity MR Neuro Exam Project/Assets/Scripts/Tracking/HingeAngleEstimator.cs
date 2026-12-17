@@ -6,6 +6,17 @@ public enum HingeObservationSource
     None,
     DirectModel,
     LegacyGeometry,
+    /// <summary>Keypoint reprojection fused with the network angle as a prior. Still
+    /// carries the raw network angle, so Calibrate Vision can fit it.</summary>
+    Fused,
+}
+
+public static class HingeObservationSourceExtensions
+{
+    /// <summary>True for observations whose RawDirectModelAngleDeg is the network's angle
+    /// output — what Calibrate Vision fits — whichever estimator produced the emitted angle.</summary>
+    public static bool CarriesNetworkAngle(this HingeObservationSource s)
+        => s == HingeObservationSource.DirectModel || s == HingeObservationSource.Fused;
 }
 
 /// <summary>Immutable evidence snapshot emitted exactly once for every processed detection.</summary>
@@ -30,14 +41,21 @@ public readonly struct HingeObservation
     public readonly float KeypointDisagreementPx;
     public readonly bool PassedEstimatorGates;
     public readonly bool WasClamped;
+    /// <summary>The network's learned angle uncertainty (angle_sigma_degrees); 0 when the model has none.</summary>
+    public readonly float ModelAngleSigmaDeg;
+    /// <summary>The network's per-keypoint presence (tip, mid, hinge); NaN when the model has none.</summary>
+    public readonly Vector3 KeypointPresence;
 
     public HingeObservation(float captureTimestamp, float emitTimestamp,
         float rawDirectModelAngleDeg, float correctedAngleDeg, float emittedAngleDeg,
         HingeObservationSource source, float rawConfidence, float scaledConfidence,
         FrameTrust trustFlags, HingeAngleEstimator.RejectReason rejectReason,
         RectInt cropRect, float tipConfidence, float midConfidence, float hingeConfidence,
-        float keypointDisagreementPx, bool passedEstimatorGates, bool wasClamped)
+        float keypointDisagreementPx, bool passedEstimatorGates, bool wasClamped,
+        float modelAngleSigmaDeg = 0f, Vector3 keypointPresence = default)
     {
+        ModelAngleSigmaDeg = modelAngleSigmaDeg;
+        KeypointPresence = keypointPresence;
         CaptureTimestamp = captureTimestamp;
         EmitTimestamp = emitTimestamp;
         RawDirectModelAngleDeg = rawDirectModelAngleDeg;
@@ -128,6 +146,26 @@ public class HingeAngleEstimator : MonoBehaviour
              "cannot bootstrap the prior and the pipeline deadlocks.")]
     [Range(0f, 1f)]
     [SerializeField] private float nonArcCropConfidenceScale = 0.6f;
+    [Tooltip("Emit no angle from recovery or full-view crops; they then only re-seed the arc " +
+             "crop. On the 10/24 device sweeps those crops were 31% of detections and 16% of " +
+             "their accepted angles were > 30° off, against 3% on arc crops. Off by default; " +
+             "session A/B via TrackingSessionConditions.")]
+    [SerializeField] private bool rejectNonArcCropAngles = false;
+
+    /// <summary>Runtime switch for the session A/B (TrackingSessionConditions).</summary>
+    public bool RejectNonArcCropAngles
+    {
+        get => rejectNonArcCropAngles;
+        set => rejectNonArcCropAngles = value;
+    }
+
+    /// <summary>Runtime switch for the session A/B: fused keypoint+network angle vs the direct
+    /// network angle.</summary>
+    public bool UseFusedAngle
+    {
+        get => useFusedAngle;
+        set => useFusedAngle = value;
+    }
     [Tooltip("Reject the direct model angle when the coordinate head's keypoints_norm " +
              "disagrees with the heatmap peaks. This is the only available check on a " +
              "confidently-wrong angle: ModelAngleConfidence is derived from the heatmap " +
@@ -142,9 +180,70 @@ public class HingeAngleEstimator : MonoBehaviour
              "averages over two keypoints instead of three. 4 of the 14 worst angle " +
              "failures in v003 are hinge-missing frames that pass the 6 px budget.")]
     [SerializeField] private float angleKeypointAgreementPxNoHinge = 2f;
+    [Tooltip("Reject the direct model angle when the model's own learned uncertainty " +
+             "(angle_sigma_degrees) is above Max Model Angle Sigma Deg. Off by default. " +
+             "Replayed on 580 held-out v004 frames (ft_014_epoch3, analysis/gate_replay.py): " +
+             "on top of the kp/peak check, 5° keeps 88% of frames, lowers MAE 6.7°→6.0° and " +
+             "drops 5 of the 14 >30° errors that check lets through. No effect on models " +
+             "without the sigma output.")]
+    [SerializeField] private bool rejectHighModelAngleSigma = false;
+    [SerializeField] private float maxModelAngleSigmaDeg = 5f;
     [Tooltip("Affine calibration applied only to the raw direct-model angle.")]
     [SerializeField] private float visionAngleGain = 1f;
     [SerializeField] private float visionAngleBias;
+    // Angle-dependent correction from Calibrate Vision (knots on the raw angle). When set it
+    // replaces gain/bias; see VisionAngleCorrection.
+    private float[] _visionCurveKnots;
+    private float[] _visionCurveCorrections;
+
+    [Header("Fused Angle (keypoints + network prior)")]
+    [Tooltip("Solve the hinge angle from the tip/mid keypoints through the SAME forward " +
+             "kinematics the auto-labeler uses (ForearmKeypointDetector.GetKeypointsWorld, " +
+             "forearm rotation offset included), with the network angle as a prior whose " +
+             "variance grows when its decode disagrees with the peaks. Replay on v003 " +
+             "(the August 2026 baseline, identical detections, optimistic — the August 2026 baseline was fine-tuned there): " +
+             "network alone 6.4° MAE, fused ~1°, and < 4° with 4 cm of injected anchor error. " +
+             "NOT yet validated on a real-arm session. Off = the direct/legacy paths below, unchanged.")]
+    [SerializeField] private bool useFusedAngle = false;
+    [Tooltip("Keypoint σ in MODEL-INPUT px at full peak confidence (scaled to full-frame px " +
+             "by the crop and divided by the peak confidence).")]
+    [SerializeField] private float fusedKeypointSigmaInputPx = 1.5f;
+    [Tooltip("Network-angle prior σ (degrees) when its decode agrees with the peaks.")]
+    [SerializeField] private float fusedPriorSigmaDeg = 8f;
+    [Tooltip("When the model exports angle_sigma_degrees (2026-10-14+ models), use its " +
+             "learned per-frame σ as the prior's base width instead of Fused Prior Sigma Deg. " +
+             "The kpDis and weak-peak terms below are still added: they are evidence the " +
+             "network cannot see about itself. No effect on models without the output.")]
+    [SerializeField] private bool useLearnedAngleSigma = true;
+    [Tooltip("Floor (degrees) on the learned σ, so an over-confident head can never pin the " +
+             "fused solve to the network angle.")]
+    [SerializeField] private float learnedAngleSigmaFloorDeg = 2f;
+    internal float? SessionLearnedSigmaFloorDeg { get; set; }
+    public float EffectiveLearnedSigmaFloorDeg => SessionLearnedSigmaFloorDeg ?? learnedAngleSigmaFloorDeg;
+    [Tooltip("Added prior σ per model-input px of keypoints_norm-vs-peak disagreement " +
+             "(kpDis). The angle head reads a global soft-argmax; when that drifts from the " +
+             "peaks the angle is where the >30° tail lives (Phase 0, 25 of 27 tail frames).")]
+    [SerializeField] private float fusedPriorGapGainDegPerPx = 0.5f;
+    [Tooltip("Added prior σ (degrees) when any peak is below Fused Weak Peak Conf.")]
+    [SerializeField] private float fusedPriorWeakPeakDeg = 10f;
+    [Range(0f, 1f)] [SerializeField] private float fusedWeakPeakConf = 0.4f;
+    [Tooltip("Translate the projected arm so its elbow lands on the detected hinge peak " +
+             "before fitting. Absorbs anchor TRANSLATION error (replay: 4 cm costs 3.8° with it, " +
+             "7.5° without).")]
+    [SerializeField] private bool fusedHingeShift = true;
+    [Tooltip("Posterior σ (degrees) that maps to confidence 1; confidence falls as ref/σ.")]
+    [SerializeField] private float fusedConfidenceRefDeg = 3f;
+    [Tooltip("Reject a frame before the fused solve when its keypoints disagree with the angle head " +
+             "or the head's own σ is high. Without it the fused path emitted every frame, so 30-50 px " +
+             "kpDis / 40° σ garbage reached the display (EKF hinge cov sits at its ceiling, so nothing " +
+             "smooths it). Replayed on the 2026-12-04 real-arm session (ft_016, both solo verify runs): " +
+             "jumps >30° while the arm was still 20 → 2/min, median error 11.9° → 4.2° together with " +
+             "the 0.139 arm scale, for 32% of frames.")]
+    [SerializeField] private bool fusedRejectUnreliable = true;
+    [Tooltip("Max keypoints_norm-vs-peak disagreement (kpDis, the same px value the estimator log records) for a fused frame.")]
+    [SerializeField] private float fusedMaxKeypointDisagreementPx = 4f;
+    [Tooltip("Max learned angle σ (degrees) for a fused frame. Ignored by models without the output.")]
+    [SerializeField] private float fusedMaxModelAngleSigmaDeg = 10f;
 
     [Header("Reprojection Solve")]
     [Tooltip("Minimum individual keypoint confidence to use it in the solve.")]
@@ -246,6 +345,11 @@ public class HingeAngleEstimator : MonoBehaviour
     [SerializeField] private float physicalRangeMinDeg = -75f;
     [Tooltip("Maximum physically plausible hinge angle (degrees). Estimates outside this range are rejected.")]
     [SerializeField] private float physicalRangeMaxDeg = 95f;
+    [Tooltip("Direct-model angles up to this far past a limit are clamped to it instead of " +
+             "rejected. At a hard stop a correct reading sits on the limit, so half of the noisy " +
+             "readings land just past it; rejecting them stalled tracking whenever the arm rested " +
+             "at full extension. Must match VisionCalibrationSettings.physicalRangePaddingDeg.")]
+    [SerializeField] private float physicalRangeToleranceDeg = 5f;
 
     // ── Dependencies ────────────────────────────────────────────
 
@@ -387,6 +491,23 @@ public class HingeAngleEstimator : MonoBehaviour
         visionAngleBias = bias;
     }
 
+    /// <summary>Installs (or with null clears) the angle-dependent correction curve.</summary>
+    public void SetVisionAngleCurve(float[] knotsRaw, float[] corrections)
+    {
+        if (!VisionAngleCorrection.HasCurve(knotsRaw, corrections))
+        {
+            _visionCurveKnots = _visionCurveCorrections = null;
+            return;
+        }
+        _visionCurveKnots = (float[])knotsRaw.Clone();
+        _visionCurveCorrections = (float[])corrections.Clone();
+    }
+
+    public bool HasVisionAngleCurve => _visionCurveKnots != null;
+
+    private float CorrectVisionAngle(float raw) => VisionAngleCorrection.Apply(
+        raw, visionAngleGain, visionAngleBias, _visionCurveKnots, _visionCurveCorrections);
+
     // ── Lifecycle ───────────────────────────────────────────────
 
     private void Start()
@@ -396,7 +517,7 @@ public class HingeAngleEstimator : MonoBehaviour
         if (geometrySource == null)
             geometrySource = FindFirstObjectByType<SparsePoseSolver>();
         if (telemetryController == null)
-            telemetryController = FindFirstObjectByType<TelemetrySplatAvatarController>();
+            telemetryController = TelemetrySplatAvatarController.Active;
         if (telemetryController != null)
         {
             physicalRangeMinDeg = telemetryController.minAngleLimit;
@@ -406,6 +527,11 @@ public class HingeAngleEstimator : MonoBehaviour
         if (detector != null)
             detector.OnForearmDetected += OnForearmDetected;
 
+        LoadGeometry();
+    }
+
+    private void LoadGeometry()
+    {
         if (geometrySource != null && geometrySource.GetKeypoints() != null)
         {
             var kps = geometrySource.GetKeypoints();
@@ -423,6 +549,62 @@ public class HingeAngleEstimator : MonoBehaviour
 
             Debug.Log($"[HingeAngleEstimator] Ready: pivot={pivotLocal}, tip={tipLocalPos}, axis={hingeAxisLocal}");
         }
+    }
+
+    // ── Limb retargeting (arm <-> leg) ──────────────────────────
+
+    private bool _onLeg;
+    private float _armGain = 1f, _armBias;
+    private float[] _armCurveKnots, _armCurveCorr;
+
+    private void OnEnable() { LimbRigManager.LimbChanged += OnLimbChanged; }
+    private void OnDisable() { LimbRigManager.LimbChanged -= OnLimbChanged; }
+
+    /// <summary>Re-copies the active telemetry's min/max limits (changed by the vision sweep calibration).</summary>
+    public void SyncPhysicalRange()
+    {
+        if (telemetryController == null) return;
+        physicalRangeMinDeg = telemetryController.minAngleLimit;
+        physicalRangeMaxDeg = telemetryController.maxAngleLimit;
+    }
+
+    private void OnLimbChanged(Limb limb)
+    {
+        var rig = LimbRigManager.ActiveRigOrNull;
+        if (rig == null) return;
+        bool toLeg = limb == Limb.Leg;
+        if (toLeg == _onLeg) return;
+
+        if (geometrySource == null) geometrySource = FindFirstObjectByType<SparsePoseSolver>();
+        if (geometrySource != null) geometrySource.RetargetTo(rig);
+        telemetryController = rig.telemetry != null ? rig.telemetry : TelemetrySplatAvatarController.Active;
+        if (telemetryController != null)
+        {
+            // Model-space physical range of the new limb (gates, search sweep, clamps).
+            physicalRangeMinDeg = telemetryController.minAngleLimit;
+            physicalRangeMaxDeg = telemetryController.maxAngleLimit;
+        }
+        LoadGeometry();
+        ResetTriangulator();
+        lastEmittedAngleGeometry = float.NaN;
+        _observationEmitted = false;
+
+        // The Calibrate Vision fit belongs to one limb's model: park the arm's, start the leg uncorrected.
+        if (toLeg)
+        {
+            _armGain = visionAngleGain; _armBias = visionAngleBias;
+            _armCurveKnots = _visionCurveKnots; _armCurveCorr = _visionCurveCorrections;
+            visionAngleGain = 1f; visionAngleBias = 0f;
+            _visionCurveKnots = _visionCurveCorrections = null;
+        }
+        else
+        {
+            visionAngleGain = _armGain; visionAngleBias = _armBias;
+            _visionCurveKnots = _armCurveKnots; _visionCurveCorrections = _armCurveCorr;
+        }
+        _onLeg = toLeg;
+        Debug.Log($"[HingeAngleEstimator] Limb -> {limb}: range=[{physicalRangeMinDeg:F1},{physicalRangeMaxDeg:F1}], " +
+                  $"visionCal gain={visionAngleGain:F3} bias={visionAngleBias:F2} curve={HasVisionAngleCurve}.");
     }
 
     private void OnDestroy()
@@ -512,11 +694,26 @@ public class HingeAngleEstimator : MonoBehaviour
     public void SetReplayVisionCalibration(float gain, float bias)
     {
         SetVisionAngleCalibration(gain, bias);
+        SetVisionAngleCurve(null, null);
+    }
+
+    public void SetReplayVisionCalibration(VisionCalibrationProfile profile)
+    {
+        SetVisionAngleCalibration(profile.gain, profile.bias);
+        SetVisionAngleCurve(profile.curve_applied ? profile.curve_knots_raw_deg : null,
+            profile.curve_correction_deg);
     }
 
     /// <summary>Feed one detection through the real estimation path, exactly as the
     /// detector's OnForearmDetected event would on device.</summary>
     public void SubmitDetection(ForearmDetection det) => OnForearmDetected(det);
+
+    /// <summary>Replay-only: the FK the fused solve projects through for the next frame
+    /// (the label's own geometry), standing in for the live detector's.</summary>
+    public void SetReplayForwardKinematics(KeypointForwardKinematics fk) => _replayFk = fk;
+
+    /// <summary>Replay-only: switch the fused path on or off.</summary>
+    public void SetReplayFusedAngle(bool enabled) => useFusedAngle = enabled;
 
     /// <summary>Base-scale actually in use, so a replay report can state the metric
     /// geometry its numbers were produced under.</summary>
@@ -547,6 +744,27 @@ public class HingeAngleEstimator : MonoBehaviour
 
     public Vector3 ReplayTriangulatedPivot => _triangulatedPivotWorld;
 #endif
+
+    // ── Forward kinematics for the fused path (device + replay) ──
+
+    /// <summary>World tip / mid / elbow-keypoint positions at a model-space hinge angle.</summary>
+    public delegate void KeypointForwardKinematics(float hingeAngleDeg,
+        out Vector3 tipWorld, out Vector3 midWorld, out Vector3 hingeWorld);
+
+    private KeypointForwardKinematics _replayFk;
+    private KeypointForwardKinematics _detectorFk;
+
+    private bool TryGetForwardKinematics(out KeypointForwardKinematics fk)
+    {
+        if (_replayFk != null) { fk = _replayFk; return true; }
+        if (detector != null && detector.GeometryReady && detector.TryGetPriorPose(out _, out _, out _))
+        {
+            fk = _detectorFk ??= detector.GetKeypointsWorld;
+            return true;
+        }
+        fk = null;
+        return false;
+    }
 
     // ── Estimation ──────────────────────────────────────────────
 
@@ -581,6 +799,11 @@ public class HingeAngleEstimator : MonoBehaviour
             }
             return;
         }
+
+        // Fused path: keypoints through the labeler's own FK, network angle as a prior.
+        // Falls through to the paths below only when FK is unavailable (no geometry yet).
+        if (useFusedAngle && TryEmitFusedAngle(det, trust))
+            return;
 
         // The learned head is already in the training-label/model convention and
         // is intentionally independent of the rendered arm, anchor pose, pivot,
@@ -987,6 +1210,12 @@ public class HingeAngleEstimator : MonoBehaviour
                 EmitNoEstimate(trust, RejectReason.CropOutOfDistribution);
                 return;
             }
+
+            if (rejectNonArcCropAngles)
+            {
+                EmitNoEstimate(trust, RejectReason.NonArcCrop);
+                return;
+            }
         }
 
         // ── Angle/keypoint consistency ─────────────────────────
@@ -1018,13 +1247,26 @@ public class HingeAngleEstimator : MonoBehaviour
             }
         }
 
+        // ── Learned uncertainty ─────────────────────────────────
+        // angle_sigma_degrees ranks the real angle error better than ModelAngleConfidence
+        // (Spearman 0.27 vs 0.13 on held-out v004), and catches confidently-wrong frames
+        // the kp/peak check passes. Its absolute scale runs ~1.8x small, so the threshold
+        // is set on replayed frames rather than read as a literal 1-sigma.
+        bool sigmaValid = det.ModelAngleSigmaDeg > 0f && !float.IsInfinity(det.ModelAngleSigmaDeg);
+        if (rejectHighModelAngleSigma && sigmaValid && det.ModelAngleSigmaDeg > maxModelAngleSigmaDeg)
+        {
+            EmitNoEstimate(trust, RejectReason.HighModelAngleSigma);
+            return;
+        }
+
         float rawAngle = det.ModelAngleDeg;
-        float angle = rawAngle * visionAngleGain + visionAngleBias;
-        if (!IsAngleInPhysicalRange(angle, 0.05f))
+        float angle = CorrectVisionAngle(rawAngle);
+        if (!IsAngleInPhysicalRange(angle, physicalRangeToleranceDeg))
         {
             EmitNoEstimate(trust, RejectReason.OutsidePhysicalRange);
             return;
         }
+        angle = Mathf.Clamp(angle, physicalRangeMinDeg, physicalRangeMaxDeg);
 
         float confidence = Mathf.Clamp01(det.ModelAngleConfidence);
         if (!arcFramed) confidence *= nonArcCropConfidenceScale;
@@ -1052,9 +1294,212 @@ public class HingeAngleEstimator : MonoBehaviour
         {
             Debug.Log($"[HingeAngleEstimator] #{diagFrame} angle={angle:F1}° " +
                 $"conf={confidence:F2} (rawAngleC={det.ModelAngleConfidence:F2} " +
-                $"arcFramed={arcFramed} kpDis={det.AngleKeypointDisagreementPx:F1}px) " +
-                $"source=ONNX_DIRECT trust={trust}");
+                $"arcFramed={arcFramed} kpDis={det.AngleKeypointDisagreementPx:F1}px " +
+                $"sigma={det.ModelAngleSigmaDeg:F1}°) source=ONNX_DIRECT trust={trust} " +
+                $"cond={TrackingSessionConditions.ActiveLabel}");
         }
+    }
+
+    // ── Fused angle ─────────────────────────────────────────────
+
+    /// <summary>
+    /// MAP hinge angle from the tip/mid peaks projected through the labeler's FK, with the
+    /// (calibration-corrected) network angle as a Gaussian prior. Returns false only when
+    /// no FK is available, so the caller can fall back to the older paths.
+    /// </summary>
+    private bool TryEmitFusedAngle(ForearmDetection det, FrameTrust trust)
+    {
+        if (!TryGetForwardKinematics(out KeypointForwardKinematics fk))
+            return false;
+
+        // A fallback crop (stale rect / blind centre square) is out of distribution for
+        // both heads; same rule as the direct path.
+        if ((trust & FrameTrust.CropInDistribution) == 0)
+        {
+            EmitNoEstimate(trust, RejectReason.CropOutOfDistribution);
+            return true;
+        }
+        if (rejectNonArcCropAngles && (trust & FrameTrust.ArcCropValid) == 0)
+        {
+            EmitNoEstimate(trust, RejectReason.NonArcCrop);
+            return true;
+        }
+        if (fusedRejectUnreliable && det.ModelAngleValid)
+        {
+            if (!float.IsNaN(det.AngleKeypointDisagreementPx)
+                && det.AngleKeypointDisagreementPx > fusedMaxKeypointDisagreementPx)
+            {
+                EmitNoEstimate(trust, RejectReason.AngleKeypointMismatch);
+                return true;
+            }
+            if (det.ModelAngleSigmaDeg > 0f && !float.IsInfinity(det.ModelAngleSigmaDeg)
+                && det.ModelAngleSigmaDeg > fusedMaxModelAngleSigmaDeg)
+            {
+                EmitNoEstimate(trust, RejectReason.HighModelAngleSigma);
+                return true;
+            }
+        }
+
+        Matrix4x4 w2c = det.CameraToWorld.inverse;
+        CameraIntrinsics intr = det.Intrinsics;
+        int inputSize = detector != null ? detector.DetectionSettings.ModelInputSize : 192;
+        float toFull = det.CropRect.width > 0 ? det.CropRect.width / (float)Mathf.Max(inputSize, 1) : 5f;
+
+        float tipSigma = det.TipValid && det.TipConfidence > 0f
+            ? fusedKeypointSigmaInputPx * toFull / Mathf.Max(det.TipConfidence, 0.2f) : 0f;
+        float midSigma = det.MidValid && det.MidConfidence > 0f
+            ? fusedKeypointSigmaInputPx * toFull / Mathf.Max(det.MidConfidence, 0.2f) : 0f;
+
+        // The elbow keypoint does not move with the hinge, so its detected-vs-projected
+        // offset is the anchor's translation error in this view.
+        Vector2 shift = Vector2.zero;
+        if (fusedHingeShift && det.HingeValid && det.HingeConfidence > 0f)
+        {
+            fk(0.5f * (physicalRangeMinDeg + physicalRangeMaxDeg), out _, out _, out Vector3 hw);
+            if (ArcCropSolver.TryProject(hw, w2c, intr, out Vector2 ph))
+                shift = det.HingePixel - ph;
+        }
+
+        float raw = det.ModelAngleValid ? det.ModelAngleDeg : float.NaN;
+        float prior = float.NaN, priorSigma = 0f;
+        if (det.ModelAngleValid)
+        {
+            prior = CorrectVisionAngle(raw);
+            float gap = float.IsNaN(det.AngleKeypointDisagreementPx) ? 16f : det.AngleKeypointDisagreementPx;
+            float weakest = Mathf.Min(det.TipConfidence, Mathf.Min(det.MidConfidence, det.HingeConfidence));
+            float baseSigma = useLearnedAngleSigma && det.ModelAngleSigmaDeg > 0f
+                && !float.IsInfinity(det.ModelAngleSigmaDeg)
+                ? Mathf.Max(det.ModelAngleSigmaDeg, EffectiveLearnedSigmaFloorDeg)
+                : fusedPriorSigmaDeg;
+            priorSigma = baseSigma + fusedPriorGapGainDegPerPx * gap
+                + (weakest < fusedWeakPeakConf ? fusedPriorWeakPeakDeg : 0f);
+        }
+
+        if (tipSigma <= 0f && midSigma <= 0f && float.IsNaN(prior))
+        {
+            EmitNoEstimate(trust, RejectReason.NoAngleKeypoint);
+            return true;
+        }
+
+        bool Project(float th, out Vector2 tip, out Vector2 mid)
+        {
+            fk(th, out Vector3 tw, out Vector3 mw, out _);
+            bool ok = ArcCropSolver.TryProject(tw, w2c, intr, out tip)
+                    & ArcCropSolver.TryProject(mw, w2c, intr, out mid);
+            tip += shift; mid += shift;
+            return ok;
+        }
+
+        if (!SolveFusedAngle(Project, det.TipPixel, tipSigma, det.MidPixel, midSigma,
+                prior, priorSigma, physicalRangeMinDeg, physicalRangeMaxDeg,
+                out float angle, out float posteriorSigma, out float rmsPx))
+        {
+            EmitNoEstimate(trust, RejectReason.NoProjectionSolution);
+            return true;
+        }
+
+        float confidence = Mathf.Clamp(fusedConfidenceRefDeg / Mathf.Max(posteriorSigma, 1e-3f), 0.05f, 1f);
+        bool arcFramed = (trust & FrameTrust.ArcCropValid) != 0;
+        if (!arcFramed) confidence *= nonArcCropConfidenceScale;
+
+        trust |= FrameTrust.PhysicalRange;
+        lastAngleTip = 0f;
+        lastAngleMid = 0f;
+        lastReprojRmsPx = rmsPx;
+        lastTipReprojPx = 0f;
+        lastMidReprojPx = 0f;
+        lastKeypointsUsed = (tipSigma > 0f ? 1 : 0) + (midSigma > 0f ? 1 : 0);
+        lastSolutionAmbiguous = false;
+        lastPivotSource = PivotSource.DirectModel;
+        lastPivotDepthM = 0f;
+        lastAnchorPivotDivergenceM = 0f;
+        LastFusedElbowShiftPx = shift.magnitude;
+        lastFusedAngle = angle;
+        lastConfidence = confidence;
+        lastRejectReason = RejectReason.None;
+        LastFrameTrust = trust;
+        lastEmittedAngle = angle;
+        OnHingeAngleEstimated?.Invoke(angle, confidence, _captureTimestamp);
+        EmitObservation(raw, prior, angle, HingeObservationSource.Fused,
+            det.ModelAngleConfidence, confidence, trust, RejectReason.None, true, false);
+
+        if (diagFrame <= 3 || diagFrame % 30 == 0)
+        {
+            Debug.Log($"[HingeAngleEstimator] #{diagFrame} angle={angle:F1}° conf={confidence:F2} " +
+                $"σpost={posteriorSigma:F1}° net={raw:F1}°(σ {priorSigma:F1}) kps={lastKeypointsUsed} " +
+                $"rms={rmsPx:F1}px elbowShift={shift.magnitude:F0}px kpDis={det.AngleKeypointDisagreementPx:F1}px " +
+                $"source=FUSED trust={trust} cond={TrackingSessionConditions.ActiveLabel}");
+        }
+        return true;
+    }
+
+    /// <summary>Fused path: full-frame px between the detected elbow peak and the anchor-projected
+    /// elbow keypoint — the base pose's translation error as seen in the last frame.</summary>
+    public float LastFusedElbowShiftPx { get; private set; }
+
+    public delegate bool FusedProjection(float hingeAngleDeg, out Vector2 tipPx, out Vector2 midPx);
+
+    /// <summary>
+    /// cost(θ) = Σ_k ln(1 + (r_k(θ)/σ_k)²) + ½((θ − θ_net)/σ_net)² over [lo, hi]: 1° sweep,
+    /// golden-section refine, posterior σ from the cost curvature. A σ ≤ 0 drops that term.
+    /// Prototyped as GeometryReplaySelfTest stage H; keep the two in step.
+    /// </summary>
+    public static bool SolveFusedAngle(FusedProjection project,
+        Vector2 tipPx, float tipSigma, Vector2 midPx, float midSigma,
+        float priorDeg, float priorSigma, float lo, float hi,
+        out float angle, out float posteriorSigma, out float rmsPx)
+    {
+        angle = float.NaN; posteriorSigma = float.PositiveInfinity; rmsPx = float.NaN;
+        bool useTip = tipSigma > 0f, useMid = midSigma > 0f;
+        bool usePrior = priorSigma > 0f && !float.IsNaN(priorDeg);
+        if ((!useTip && !useMid && !usePrior) || hi <= lo) return false;
+
+        float Cost(float th)
+        {
+            float c = 0f;
+            if (useTip || useMid)
+            {
+                if (!project(th, out Vector2 pt, out Vector2 pm)) return float.PositiveInfinity;
+                if (useTip) { float r = (pt - tipPx).magnitude / tipSigma; c += Mathf.Log(1f + r * r); }
+                if (useMid) { float r = (pm - midPx).magnitude / midSigma; c += Mathf.Log(1f + r * r); }
+            }
+            if (usePrior) { float z = (th - priorDeg) / priorSigma; c += 0.5f * z * z; }
+            return c;
+        }
+
+        float bestTh = lo, bestC = float.PositiveInfinity;
+        for (float th = lo; th <= hi + 1e-3f; th += 1f)
+        {
+            float c = Cost(th);
+            if (c < bestC) { bestC = c; bestTh = th; }
+        }
+        if (float.IsPositiveInfinity(bestC)) return false;
+
+        float a = Mathf.Max(lo, bestTh - 1f), b = Mathf.Min(hi, bestTh + 1f);
+        const float Invphi = 0.6180339887f;
+        float x1 = b - (b - a) * Invphi, x2 = a + (b - a) * Invphi;
+        float f1 = Cost(x1), f2 = Cost(x2);
+        for (int it = 0; it < 20; it++)
+        {
+            if (f1 < f2) { b = x2; x2 = x1; f2 = f1; x1 = b - (b - a) * Invphi; f1 = Cost(x1); }
+            else         { a = x1; x1 = x2; f1 = f2; x2 = a + (b - a) * Invphi; f2 = Cost(x2); }
+        }
+        angle = 0.5f * (a + b);
+
+        const float h = 0.5f;
+        float c0 = Cost(angle);
+        float cm = Cost(Mathf.Max(lo, angle - h)), cp = Cost(Mathf.Min(hi, angle + h));
+        float curvature = (float.IsInfinity(cm) || float.IsInfinity(cp)) ? 0f : (cp + cm - 2f * c0) / (h * h);
+        posteriorSigma = curvature > 1e-6f ? 1f / Mathf.Sqrt(curvature) : 90f;
+
+        if ((useTip || useMid) && project(angle, out Vector2 ft, out Vector2 fm))
+        {
+            float s = 0f; int n = 0;
+            if (useTip) { s += (ft - tipPx).sqrMagnitude; n++; }
+            if (useMid) { s += (fm - midPx).sqrMagnitude; n++; }
+            rmsPx = Mathf.Sqrt(s / n);
+        }
+        return true;
     }
 
     /// <summary>Re-send the last angle with zero confidence and preserve the exact rejection reason.</summary>
@@ -1072,7 +1517,7 @@ public class HingeAngleEstimator : MonoBehaviour
         ForearmDetection det = _currentDetection;
         bool direct = preferDirectModelAngle && det.ModelAngleValid;
         float raw = direct ? det.ModelAngleDeg : float.NaN;
-        float corrected = direct ? raw * visionAngleGain + visionAngleBias : float.NaN;
+        float corrected = direct ? CorrectVisionAngle(raw) : float.NaN;
         EmitObservation(raw, corrected, lastEmittedAngle,
             direct ? HingeObservationSource.DirectModel : HingeObservationSource.LegacyGeometry,
             det.ModelAngleConfidence, 0f, trust, reason, false, false);
@@ -1081,7 +1526,8 @@ public class HingeAngleEstimator : MonoBehaviour
         {
             Debug.Log($"[HingeAngleEstimator] #{diagFrame} rejected={reason} " +
                 $"trust={trust} rayStreak={_hingeRayStreak} " +
-                $"triReady={_triangulationReady}");
+                $"triReady={_triangulationReady} sigma={det.ModelAngleSigmaDeg:F1}° " +
+                $"cond={TrackingSessionConditions.ActiveLabel}");
         }
     }
 
@@ -1093,9 +1539,18 @@ public class HingeAngleEstimator : MonoBehaviour
         if (_observationEmitted) return;
         _observationEmitted = true;
         ForearmDetection det = _currentDetection;
+        float emittedAt = Time.realtimeSinceStartup;
+        if (Tracking.HeadsetSessionLog.IsRecording)
+            Tracking.HeadsetSessionLog.Record("estimator.csv",
+                "capture_t,emit_t,app_frame,condition,source,raw_deg,corrected_deg,emitted_deg,accepted,was_clamped,reject_reason,trust_bits,raw_conf,scaled_conf,kp_disagreement_px,model_sigma_deg,learned_sigma_floor_deg,crop_x,crop_y,crop_w,crop_h",
+                _captureTimestamp, emittedAt, Time.frameCount, TrackingSessionConditions.ActiveLabel, source,
+                rawDirectAngleDeg, correctedAngleDeg, emittedAngleDeg, passedEstimatorGates, wasClamped,
+                reason, (int)trust, rawConfidence, scaledConfidence, det.AngleKeypointDisagreementPx,
+                det.ModelAngleSigmaDeg, source == HingeObservationSource.Fused ? EffectiveLearnedSigmaFloorDeg : float.NaN,
+                det.CropRect.x, det.CropRect.y, det.CropRect.width, det.CropRect.height);
         OnHingeObservation?.Invoke(new HingeObservation(
             _captureTimestamp,
-            Time.realtimeSinceStartup,
+            emittedAt,
             rawDirectAngleDeg,
             correctedAngleDeg,
             emittedAngleDeg,
@@ -1110,7 +1565,9 @@ public class HingeAngleEstimator : MonoBehaviour
             det.HingeConfidence,
             det.AngleKeypointDisagreementPx,
             passedEstimatorGates,
-            wasClamped));
+            wasClamped,
+            det.ModelAngleSigmaDeg,
+            det.KeypointPresence));
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -1141,6 +1598,11 @@ public class HingeAngleEstimator : MonoBehaviour
         /// <summary>The model input crop was not the projected-prior arc crop, so the
         /// angle head was asked to extrapolate outside its training framing.</summary>
         CropOutOfDistribution,
+        /// <summary>The model's learned angle uncertainty (angle_sigma_degrees) was above
+        /// maxModelAngleSigmaDeg.</summary>
+        HighModelAngleSigma,
+        /// <summary>rejectNonArcCropAngles is on and the crop was a recovery or full-view tile.</summary>
+        NonArcCrop,
     }
 
     /// <summary>

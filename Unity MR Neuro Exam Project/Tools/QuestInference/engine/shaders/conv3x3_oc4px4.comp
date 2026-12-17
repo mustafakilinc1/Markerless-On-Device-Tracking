@@ -1,0 +1,44 @@
+#version 450
+// conv3x3 stride1 pad1 + bias (+ReLU), register-blocked: each invocation = 4 output channels x 4 adjacent pixels.
+// Weights packed vec4[cout/4][cin][9] (component c = output channel 4g+c); bias vec4 at wb[boff + g]. Needs w%4==0.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer In { float x[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Wb { vec4 wb[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Out { float y[]; };
+layout(push_constant) uniform P { int cin; int cout; int h; int w; int relu; int boff; } p;
+void main() {
+  int ox0 = int(gl_GlobalInvocationID.x) * 4, oy = int(gl_GlobalInvocationID.y), g = int(gl_WorkGroupID.z);
+  if (ox0 >= p.w || oy >= p.h) return;
+  vec4 a0 = vec4(0.0), a1 = vec4(0.0), a2 = vec4(0.0), a3 = vec4(0.0);
+  int wbase = g * p.cin * 9;
+  for (int ci = 0; ci < p.cin; ++ci) {
+    int xb = ci * p.h * p.w;
+    for (int ky = 0; ky < 3; ++ky) {
+      int iy = oy + ky - 1;
+      if (iy < 0 || iy >= p.h) continue;
+      int rb = xb + iy * p.w;
+      float r[6];
+      for (int j = 0; j < 6; ++j) {
+        int ix = ox0 - 1 + j;
+        r[j] = (ix >= 0 && ix < p.w) ? x[rb + ix] : 0.0;
+      }
+      int wi = wbase + ci * 9 + ky * 3;
+      vec4 w0 = wb[wi], w1 = wb[wi + 1], w2 = wb[wi + 2];
+      a0 += r[0] * w0 + r[1] * w1 + r[2] * w2;
+      a1 += r[1] * w0 + r[2] * w1 + r[3] * w2;
+      a2 += r[2] * w0 + r[3] * w1 + r[4] * w2;
+      a3 += r[3] * w0 + r[4] * w1 + r[5] * w2;
+    }
+  }
+  vec4 b = wb[p.boff + g];
+  a0 += b; a1 += b; a2 += b; a3 += b;
+  if (p.relu != 0) { a0 = max(a0, 0.0); a1 = max(a1, 0.0); a2 = max(a2, 0.0); a3 = max(a3, 0.0); }
+  int plane = p.h * p.w;
+  int o = (g * 4) * plane + oy * p.w + ox0;
+  for (int c = 0; c < 4; ++c) {
+    y[o + c * plane + 0] = a0[c];
+    y[o + c * plane + 1] = a1[c];
+    y[o + c * plane + 2] = a2[c];
+    y[o + c * plane + 3] = a3[c];
+  }
+}

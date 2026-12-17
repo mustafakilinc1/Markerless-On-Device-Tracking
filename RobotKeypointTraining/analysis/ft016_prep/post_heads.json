@@ -1,0 +1,144 @@
+{
+  "chunks": [
+    {
+      "job": "12740313",
+      "chunk": "finetune-chunk-0",
+      "sacct": "FAILED|1:0|00:03:14|<node>"
+    },
+    {
+      "job": "12754512",
+      "chunk": "finetune-chunk-0 (resubmit of 12740313: <node> /dev/shm ENOSPC; node excluded)",
+      "sacct": "COMPLETED|0:0|02:52:32|<node>"
+    },
+    {
+      "job": "12763154",
+      "chunk": "finetune-chunk-1",
+      "sacct": "FAILED|1:0|00:05:50|<node>"
+    },
+    {
+      "job": "12765405",
+      "chunk": "finetune-chunk-1 (resubmit of 12763154: <node> /dev/shm ENOSPC; /dev/shm preflight added)",
+      "sacct": "COMPLETED|0:0|02:54:08|<node>"
+    },
+    {
+      "job": "12769767",
+      "chunk": "finetune-chunk-2",
+      "sacct": "FAILED|1:0|00:05:42|<node>"
+    },
+    {
+      "job": "12776555",
+      "chunk": "finetune-chunk-3",
+      "sacct": "RUNNING|0:0|02:58:03|<node>"
+    }
+  ],
+  "training_complete": true,
+  "best_epoch": 1,
+  "best_value": 7.769329071044922,
+  "epochs": 6,
+  "history_real_val": [
+    {
+      "epoch": 1,
+      "syn_pck5": 0.8551684021949768,
+      "real_pck5": 0.8209302425384521,
+      "real_angle_mae": 5.1652116775512695,
+      "real_angle_bias": 0.34658801555633545,
+      "real_full_angle_mae": 7.769329071044922,
+      "real_full_angle_bias": 2.357584238052368
+    },
+    {
+      "epoch": 2,
+      "syn_pck5": 0.8547827005386353,
+      "real_pck5": 0.8372092843055725,
+      "real_angle_mae": 5.64710807800293,
+      "real_angle_bias": -0.3210648000240326,
+      "real_full_angle_mae": 8.48755931854248,
+      "real_full_angle_bias": 1.7493864297866821
+    },
+    {
+      "epoch": 3,
+      "syn_pck5": 0.8589290380477905,
+      "real_pck5": 0.8360465168952942,
+      "real_angle_mae": 5.821732997894287,
+      "real_angle_bias": 0.1034083366394043,
+      "real_full_angle_mae": 8.193482398986816,
+      "real_full_angle_bias": 2.433565378189087
+    },
+    {
+      "epoch": 4,
+      "syn_pck5": 0.8610825538635254,
+      "real_pck5": 0.8313953280448914,
+      "real_angle_mae": 5.284644603729248,
+      "real_angle_bias": 0.28896892070770264,
+      "real_full_angle_mae": 8.894980430603027,
+      "real_full_angle_bias": 3.049821615219116
+    },
+    {
+      "epoch": 5,
+      "syn_pck5": 0.8637181520462036,
+      "real_pck5": 0.8395348787307739,
+      "real_angle_mae": 6.190343856811523,
+      "real_angle_bias": 0.05541592463850975,
+      "real_full_angle_mae": 7.979506492614746,
+      "real_full_angle_bias": 2.140657901763916
+    },
+    {
+      "epoch": 6,
+      "syn_pck5": 0.8656145334243774,
+      "real_pck5": 0.8348837494850159,
+      "real_angle_mae": 5.632874965667725,
+      "real_angle_bias": 0.5406562089920044,
+      "real_full_angle_mae": 7.943431854248047,
+      "real_full_angle_bias": 2.2356655597686768
+    }
+  ],
+  "run_manifest_status": "COMPLETED",
+  "weights_sha256": "4c86cf78d06236bab9ed1b1dd90a102968cc80d95824075b4bd61c8137ce1382",
+  "weights_differs_from_ft015": true,
+  "weights_differs_from_parent": true,
+  "onnx_inputs": [
+    "image",
+    "view"
+  ],
+  "onnx_outputs": [
+    "heatmaps",
+    "angle_degrees",
+    "keypoints_norm",
+    "presence",
+    "angle_sigma_degrees"
+  ],
+  "onnx_missing_heads": [],
+  "provenance": {
+    "source_weights": "fine_tuned.pth",
+    "source_weights_sha256": "4c86cf78d06236ba",
+    "onnx_sha256": "08fd5c106023dfbe",
+    "exported_at": "2026-11-27T19:25:50+00:00",
+    "num_keypoints": 3,
+    "architecture": {
+      "num_keypoints": 3,
+      "base_channels": 32,
+      "heatmap_size": 48,
+      "predict_angle": true,
+      "coordinate_angle_head": true,
+      "decode": "softmax",
+      "presence_head": true,
+      "view_dim": 8,
+      "angle_uncertainty": true,
+      "angle_confidence_inputs": false,
+      "angle_detach": true
+    },
+    "outputs": [
+      "heatmaps",
+      "angle_degrees",
+      "keypoints_norm",
+      "presence",
+      "angle_sigma_degrees"
+    ],
+    "inputs": [
+      "image",
+      "view"
+    ],
+    "fine_tune_real_samples": 1515,
+    "fine_tune_select_metric": "real_angle_mae_crop_robust",
+    "fine_tune_best_value": 7.769329071044922
+  }
+}

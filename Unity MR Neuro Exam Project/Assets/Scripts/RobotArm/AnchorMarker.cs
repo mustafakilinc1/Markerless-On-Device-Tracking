@@ -78,8 +78,20 @@ public class AnchorMarker : MonoBehaviour
     /// <summary>True when the marker is pinned (cannot be grabbed/moved).</summary>
     public bool IsPinned { get; private set; }
 
+    /// <summary>
+    /// False while calibration is "done" and the marker is hidden. A hidden marker stays
+    /// ACTIVE — see <see cref="SetVisible"/> for why.
+    /// </summary>
+    public bool IsVisible { get; private set; } = true;
+
+    /// <summary>True while a controller is holding (selecting) the marker.</summary>
+    public bool IsHeld => _grabInteractable != null && _grabInteractable.isSelected;
+
     /// <summary>Raised when the user double-taps an unanchored marker.</summary>
     public event Action<AnchorMarker> DoubleTapped;
+
+    /// <summary>Raised when an unpinned marker is let go, i.e. its placement may have changed.</summary>
+    public event Action<AnchorMarker> Released;
 
     private XRGrabInteractable _grabInteractable;
     private float _selectStart   = -1f;
@@ -206,12 +218,13 @@ public class AnchorMarker : MonoBehaviour
         _diagDragging = true;
         _diagDragFrames = 0;
 
-        // Grabbing an anchored marker is an explicit request to move it, so
-        // release it from its spatial anchor instead of holding it frozen.
-        // Freezing it made the grab attach the marker to the controller and
-        // then refuse to follow, which reads as a broken grab. Pinned markers
+        // Any select on an unpinned marker may become a drag, and an attached
+        // OVRSpatialAnchor rewrites the transform every Update — it would fight
+        // the grab. So drop the anchor (saved or session) for the duration of
+        // the select; OnSelectExited puts a session anchor back. Pinned markers
         // are deliberately excluded — pinning exists to prevent exactly this.
-        if (IsAnchored && !IsPinned)
+        // The saved UUID is left in storage until a replacement save succeeds.
+        if (!IsPinned)
             ReleaseAnchorForDrag();
 
         if (IsAnchored) return;
@@ -220,17 +233,35 @@ public class AnchorMarker : MonoBehaviour
 
     /// <summary>
     /// Drops the OS-level spatial anchor so the marker can be dragged again.
-    /// Mirrors what SetPinned(false) does for an anchored marker. Re-anchor
-    /// with the existing double-tap gesture once it is back in place.
+    /// Re-anchor with the double-tap gesture or Save once it is back in place.
     /// </summary>
     private void ReleaseAnchorForDrag()
     {
         var anchor = GetComponent<OVRSpatialAnchor>();
-        if (anchor != null) Destroy(anchor);
+        if (anchor != null)
+        {
+            // Disable first so its Update stops fighting the grab this frame;
+            // Destroy is deferred to end of frame.
+            anchor.enabled = false;
+            Destroy(anchor);
+        }
 
         IsAnchored = false;
         SetGrabTracking(true);
         RefreshColor();
+    }
+
+    /// <summary>
+    /// World-locks the marker for the rest of the session by giving it an
+    /// (unsaved) OVRSpatialAnchor. Without one the marker lives in Unity world
+    /// coordinates, and those move relative to the room whenever the headset
+    /// recenters — e.g. after it is taken off and put back on. Saving later
+    /// persists this same anchor. No-op if an anchor is already attached.
+    /// </summary>
+    public void EnsureSessionAnchor()
+    {
+        if (GetComponent<OVRSpatialAnchor>() != null) return;
+        gameObject.AddComponent<OVRSpatialAnchor>();
     }
 
     /// <summary>
@@ -339,6 +370,13 @@ public class AnchorMarker : MonoBehaviour
                       $"anchored={IsAnchored} pinned={IsPinned}");
         }
 
+        // Re-lock the marker to the room where it was released (see OnSelectEntered).
+        if (!IsPinned)
+        {
+            EnsureSessionAnchor();
+            Released?.Invoke(this);
+        }
+
         if (IsAnchored) return;
         if (_selectStart < 0f) return;
 
@@ -365,6 +403,21 @@ public class AnchorMarker : MonoBehaviour
     }
 
     // ── Public API (called by SpatialAnchorManager) ─────────────
+
+    /// <summary>
+    /// Moves the marker from code (ArmLandmarkAligner). Drops its anchor first, because
+    /// an attached OVRSpatialAnchor rewrites the transform every Update. The caller
+    /// re-locks it with <see cref="EnsureSessionAnchor"/> on a later frame, after the
+    /// dropped component has actually been destroyed.
+    /// </summary>
+    public void MoveTo(Vector3 position, Quaternion rotation)
+    {
+        ReleaseAnchorForDrag();
+        SetPinned(IsPinned);   // ReleaseAnchorForDrag re-enables dragging; keep a pinned marker pinned
+        transform.SetPositionAndRotation(position, rotation);
+        var rb = GetComponent<Rigidbody>();
+        if (rb != null) { rb.position = position; rb.rotation = rotation; }
+    }
 
     /// <summary>Marks this object as locked to a spatial anchor and stops it being dragged.</summary>
     public void SetAnchored(bool anchored)
@@ -398,7 +451,7 @@ public class AnchorMarker : MonoBehaviour
     private void SetGrabTracking(bool canDrag)
     {
         if (_grabInteractable == null) return;
-        _grabInteractable.enabled = true;
+        _grabInteractable.enabled = IsVisible;
         _grabInteractable.trackPosition = canDrag;
         _grabInteractable.trackRotation = canDrag;
     }
@@ -408,19 +461,42 @@ public class AnchorMarker : MonoBehaviour
     {
         IsPinned = pinned;
 
-        if (!pinned && IsAnchored)
-        {
-            // The user wants to move an anchored marker. We must destroy the OS-level anchor.
-            var anchor = GetComponent<OVRSpatialAnchor>();
-            if (anchor != null) Destroy(anchor);
-            IsAnchored = false;
-        }
+        // Unpinning only makes the marker grabbable; it keeps its anchor. The
+        // anchor is dropped when the marker is actually grabbed (OnSelectEntered).
+        // Dropping it here used to leave every marker un-world-locked after an
+        // unpin, so the next headset recenter dragged them all with the head.
 
         // Pinning is the one state that genuinely blocks dragging. Being
         // anchored no longer does — grabbing an anchored marker releases it.
         SetGrabTracking(!pinned);
 
         RefreshColor();
+    }
+
+    /// <summary>
+    /// Shows or hides the marker WITHOUT deactivating its GameObject.
+    ///
+    /// The OVRSpatialAnchor on this object moves the transform to the anchor's
+    /// room pose in its Update(). SetActive(false) stopped that, so hidden
+    /// markers froze in Unity world coordinates and slid with the user's head
+    /// on the next recenter (headset off/on), taking the robot base with them.
+    /// It also made saving a hidden marker time out, because an OVRSpatialAnchor
+    /// added to an inactive object never runs Start() and is never created.
+    /// </summary>
+    public void SetVisible(bool visible)
+    {
+        IsVisible = visible;
+
+        foreach (var r in GetComponentsInChildren<Renderer>(true))
+            r.enabled = visible;
+        foreach (var c in GetComponentsInChildren<Canvas>(true))
+            c.enabled = visible;
+        // Hidden markers must not catch rays aimed at other interactables.
+        foreach (var c in GetComponentsInChildren<Collider>(true))
+            c.enabled = visible;
+
+        if (_grabInteractable != null)
+            _grabInteractable.enabled = visible;
     }
 
     /// <summary>Updates the corner index and refreshes the on-screen label.</summary>

@@ -2,8 +2,12 @@
 #SBATCH --job-name=eval___RUN_ID__
 #SBATCH --output=__RUN_DIR__/job/eval_stdout_%j.log
 #SBATCH --error=__RUN_DIR__/job/eval_stderr_%j.log
-#SBATCH --partition=<GPU_PARTITION>
-#SBATCH --account=<SLURM_ACCOUNT>
+# secondary: <gpu-partition>'s fair-share queue has quoted multi-day
+# starts for eval jobs too (same few-node bottleneck as cluster/train.sbatch).
+# Per-run override only; re-check with --test-only if this stops being the
+# faster choice.
+#SBATCH --partition=<partition>
+#SBATCH --account=<account>
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16
@@ -25,7 +29,7 @@ source .venv/bin/activate
 export RKT_REPO_ROOT="$PROJECT_ROOT"
 source "$RUN_DIR/job/stage_datasets.sh"
 trap rkt_cleanup_local EXIT
-rkt_stage_dataset RKT_DATA_ROOT "$PROJECT_ROOT/datasets/synthetic/v001" synthetic
+rkt_stage_dataset RKT_DATA_ROOT "$PROJECT_ROOT/__DATA_ROOT__" synthetic
 __REAL_STAGE__
 EVAL_ARGS=(
   --weights "$RUN_DIR/checkpoints/__WEIGHTS__"

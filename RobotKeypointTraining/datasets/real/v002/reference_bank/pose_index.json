@@ -1,7 +1,7 @@
 {
   "schema": "real_pose_reference_index@1",
-  "real_root": "D:\\Unity\\RobotKeypointTraining\\datasets\\real\\v002",
-  "index": "D:\\Unity\\RobotKeypointTraining\\datasets\\real\\v002\\reference_bank\\pose_index.npz",
+  "real_root": "D:\\data\\RobotKeypointTraining\\datasets\\real\\v002",
+  "index": "D:\\data\\RobotKeypointTraining\\datasets\\real\\v002\\reference_bank\\pose_index.npz",
   "reference_count": 3230,
   "distance_m": {
     "minimum": 0.19886980950832367,

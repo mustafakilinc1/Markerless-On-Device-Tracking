@@ -1,0 +1,19 @@
+{
+  "_why": "2026-10-17: the v2 model (all V2_DEFAULTS on: softmax decode, presence head, view input, angle uncertainty, detached angle head, EMA) on v007, with the corrected rotation augmentation and the new camera-realism augmentation. Starts from synth_016's trunk (old code, v007, epoch 53: PCK@5 79.7%, angle MAE flat at ~15 deg) as a head start; the new heads start fresh. Same 80-epoch schedule as synth_014-016 (lr 0.004, warmup 4): synth_015's PCK climbed from ~82% to 93% only after epoch ~40, during the cosine decay, so a shorter run would cut off most of the gain. Requires the scripts from the local repo as of 2026-10-17 (training_common.py, augment.py, view_features.py).",
+  "mode": "synth",
+  "structured_run": true,
+  "data_root": "datasets/synthetic/v007",
+  "init_from": "runs/synth_016/checkpoints/best.pth",
+  "epochs": 80,
+  "learning_rate": 0.004,
+  "warmup_epochs": 4,
+  "heatmap_sigma": 1.5,
+  "dsnt_lambda": 0.5,
+  "pos_weight": 10.0,
+  "weight_decay": 1e-05,
+  "batch_size": 128,
+  "base_channels": 32,
+  "num_workers": 12,
+  "use_amp": true,
+  "use_dataparallel": true
+}

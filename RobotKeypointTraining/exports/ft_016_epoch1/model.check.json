@@ -1,0 +1,116 @@
+{
+  "onnx": "runs/ft_016/artifacts/model.onnx",
+  "onnx_sha256": "08fd5c106023dfbe31ff399f0a4e40f7975c630c5ec6b0a9fbb09fa582b9dee3",
+  "weights": "runs/ft_016/checkpoints/fine_tuned.pth",
+  "weights_sha256": "4c86cf78d06236bab9ed1b1dd90a102968cc80d95824075b4bd61c8137ce1382",
+  "graph_inputs": [
+    "image",
+    "view"
+  ],
+  "graph_outputs": {
+    "heatmaps": [
+      "batch",
+      3,
+      48,
+      48
+    ],
+    "angle_degrees": [
+      "batch",
+      1
+    ],
+    "keypoints_norm": [
+      "batch",
+      "MatMulkeypoints_norm_dim_1",
+      "MatMulkeypoints_norm_dim_2"
+    ],
+    "presence": [
+      "batch",
+      3
+    ],
+    "angle_sigma_degrees": [
+      "batch",
+      1
+    ]
+  },
+  "angle_head": "coordinate_v2",
+  "architecture": {
+    "decode": "softmax",
+    "presence_head": true,
+    "view_dim": 8,
+    "angle_uncertainty": true
+  },
+  "view_valid_fraction": 1.0,
+  "ops": [
+    "Add",
+    "Clip",
+    "Concat",
+    "Constant",
+    "Conv",
+    "ConvTranspose",
+    "Div",
+    "Exp",
+    "Gather",
+    "Gemm",
+    "MatMul",
+    "MaxPool",
+    "Mul",
+    "ReduceL2",
+    "ReduceMax",
+    "ReduceMean",
+    "ReduceSum",
+    "Relu",
+    "Reshape",
+    "Shape",
+    "Sigmoid",
+    "Slice",
+    "Softmax",
+    "Sub",
+    "Tanh",
+    "Unsqueeze"
+  ],
+  "frames": [
+    "part_0000_00000.png",
+    "part_0000_70325.png",
+    "part_0001_123794.png",
+    "part_0001_179199.png",
+    "part_0002_237569.png",
+    "part_0003_308411.png",
+    "part_0003_368292.png",
+    "part_0004_437392.png",
+    "part_0004_498713.png",
+    "part_0005_557291.png",
+    "part_0006_626559.png",
+    "part_0006_678885.png",
+    "part_0007_749141.png",
+    "part_0008_818663.png",
+    "part_0008_878073.png",
+    "part_0009_932377.png"
+  ],
+  "angle_degrees_onnx": [
+    -39.83000183105469,
+    -8.359999656677246,
+    -89.12000274658203,
+    -41.47999954223633,
+    -81.98999786376953,
+    -24.719999313354492,
+    -43.15999984741211,
+    -63.34000015258789,
+    -28.780000686645508,
+    -46.16999816894531,
+    -81.41000366210938,
+    -35.560001373291016,
+    -89.98999786376953,
+    -77.47000122070312,
+    -63.43000030517578,
+    -19.700000762939453
+  ],
+  "max_abs_diff_vs_torch": {
+    "heatmaps": 2.205371856689453e-06,
+    "angle_degrees": 6.866455078125e-05,
+    "keypoints_norm": 1.5497207641601562e-06,
+    "presence": 1.9222497940063477e-06,
+    "angle_sigma_degrees": 6.103515625e-05
+  },
+  "failures": [],
+  "passed": true
+}

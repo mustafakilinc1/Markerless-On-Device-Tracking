@@ -1,0 +1,276 @@
+{
+  "weights": "/scratch/anonuser/RobotKeypointTraining/runs/ft_016/checkpoints/fine_tuned.pth",
+  "sha256": "4c86cf78d06236ba",
+  "synthetic_data_root": "/scratch.local/anonuser/rkt_12784095/synthetic",
+  "evaluation_protocol": "gate-v002",
+  "synthetic_val": {
+    "n_samples": 94160,
+    "metric_scope": "visible_keypoints_vs_label",
+    "visible_fraction": 0.8134239592183518,
+    "mean_px_error": 3.6090993881225586,
+    "median_px_error": 1.5244550704956055,
+    "p90_px_error": 7.102321624755859,
+    "mean_peak": 0.7974312901496887,
+    "min_mean_peak_per_kp": 0.7520065903663635,
+    "pck5_all_keypoints_legacy": 0.6970971396205041,
+    "pck3": 0.7464400111412854,
+    "pck5": 0.8538533180140658,
+    "pck10": 0.931298307917276,
+    "per_keypoint": [
+      {
+        "kp": 0,
+        "visible_fraction": 0.7033135089209855,
+        "pck5": 0.9064538535878232,
+        "mean_px_error": 2.7907514572143555,
+        "mean_peak": 0.8360900282859802
+      },
+      {
+        "kp": 1,
+        "visible_fraction": 0.9165144435004248,
+        "pck5": 0.8114346632058309,
+        "mean_px_error": 4.267162799835205,
+        "mean_peak": 0.7520065903663635
+      },
+      {
+        "kp": 2,
+        "visible_fraction": 0.8204439252336448,
+        "pck5": 0.8561479813081693,
+        "mean_px_error": 3.57549786567688,
+        "mean_peak": 0.8150355219841003
+      }
+    ],
+    "angle_mae_deg": 8.370965957641602,
+    "angle_bias_deg": -0.05947686731815338,
+    "angle_p95_deg": 27.718441009521484,
+    "angle_by_hinge": {
+      "-140..-120": {
+        "n": 11895,
+        "mae": 9.782955169677734,
+        "bias": 7.461873531341553
+      },
+      "-120..-100": {
+        "n": 12337,
+        "mae": 8.771154403686523,
+        "bias": 3.6186649799346924
+      },
+      "-100..-80": {
+        "n": 12822,
+        "mae": 7.873762130737305,
+        "bias": 1.4043617248535156
+      },
+      "-80..-60": {
+        "n": 12835,
+        "mae": 7.139145374298096,
+        "bias": -1.3352601528167725
+      },
+      "-60..-40": {
+        "n": 13014,
+        "mae": 7.075491428375244,
+        "bias": -2.8184256553649902
+      },
+      "-40..-20": {
+        "n": 12719,
+        "mae": 7.427221298217773,
+        "bias": -3.2097790241241455
+      },
+      "-20..0": {
+        "n": 12534,
+        "mae": 8.250377655029297,
+        "bias": -5.334657192230225
+      },
+      "0..20": {
+        "n": 3121,
+        "mae": 12.382436752319336,
+        "bias": -11.977080345153809
+      }
+    },
+    "angle_sigma_mean_deg": 11.120997428894043,
+    "angle_within_1sigma": 0.7154205607476636
+  },
+  "synthetic_val_split": {
+    "n_groups": 360200,
+    "n_frames": 941598,
+    "max_group_size": 233,
+    "mean_group_size": 2.614097723486952,
+    "n_train": 847438,
+    "n_val": 94160,
+    "labels_unreadable": 0,
+    "policy": "group-wise"
+  },
+  "real_data_root": "/scratch.local/anonuser/rkt_12784095/real",
+  "real_holdout": {
+    "n_samples": 290,
+    "metric_scope": "visible_keypoints_vs_label",
+    "visible_fraction": 1.0,
+    "mean_px_error": 3.560436248779297,
+    "median_px_error": 2.742643356323242,
+    "p90_px_error": 6.601107597351074,
+    "mean_peak": 0.8344036340713501,
+    "min_mean_peak_per_kp": 0.8075122833251953,
+    "pck5_all_keypoints_legacy": 0.7942528735632184,
+    "pck3": 0.5482758620689655,
+    "pck5": 0.7942528735632184,
+    "pck10": 0.9701149425287356,
+    "per_keypoint": [
+      {
+        "kp": 0,
+        "visible_fraction": 1.0,
+        "pck5": 0.7344827586206897,
+        "mean_px_error": 4.396580696105957,
+        "mean_peak": 0.8075122833251953
+      },
+      {
+        "kp": 1,
+        "visible_fraction": 1.0,
+        "pck5": 0.8413793103448276,
+        "mean_px_error": 3.225874185562134,
+        "mean_peak": 0.8243442177772522
+      },
+      {
+        "kp": 2,
+        "visible_fraction": 1.0,
+        "pck5": 0.8068965517241379,
+        "mean_px_error": 3.058854818344116,
+        "mean_peak": 0.8713542819023132
+      }
+    ],
+    "angle_mae_deg": 5.679073333740234,
+    "angle_bias_deg": -0.37545034289360046,
+    "angle_p95_deg": 16.88369369506836,
+    "angle_by_hinge": {
+      "-120..-100": {
+        "n": 50,
+        "mae": 4.484960079193115,
+        "bias": 3.2593884468078613
+      },
+      "-100..-80": {
+        "n": 17,
+        "mae": 4.85434103012085,
+        "bias": -2.964498281478882
+      },
+      "-80..-60": {
+        "n": 19,
+        "mae": 7.429185390472412,
+        "bias": -1.828813076019287
+      },
+      "-60..-40": {
+        "n": 43,
+        "mae": 9.372718811035156,
+        "bias": -1.9220482110977173
+      },
+      "-40..-20": {
+        "n": 45,
+        "mae": 7.784881114959717,
+        "bias": -2.2473325729370117
+      },
+      "-20..0": {
+        "n": 116,
+        "mae": 3.8418824672698975,
+        "bias": -0.02524220570921898
+      }
+    },
+    "angle_sigma_mean_deg": 5.935238838195801,
+    "angle_within_1sigma": 0.6862068965517242
+  },
+  "real_val": {
+    "n_samples": 290,
+    "metric_scope": "visible_keypoints_vs_label",
+    "visible_fraction": 0.9885057471264368,
+    "mean_px_error": 3.332547903060913,
+    "median_px_error": 2.3424410820007324,
+    "p90_px_error": 6.6696977615356445,
+    "mean_peak": 0.8362244963645935,
+    "min_mean_peak_per_kp": 0.8114120364189148,
+    "pck5_all_keypoints_legacy": 0.8114942528735632,
+    "pck3": 0.6174418604651163,
+    "pck5": 0.8209302325581396,
+    "pck10": 0.9686046511627907,
+    "per_keypoint": [
+      {
+        "kp": 0,
+        "visible_fraction": 0.9655172413793104,
+        "pck5": 0.7285714285714285,
+        "mean_px_error": 4.332022190093994,
+        "mean_peak": 0.8114120364189148
+      },
+      {
+        "kp": 1,
+        "visible_fraction": 1.0,
+        "pck5": 0.8517241379310345,
+        "mean_px_error": 3.111628293991089,
+        "mean_peak": 0.8289417028427124
+      },
+      {
+        "kp": 2,
+        "visible_fraction": 1.0,
+        "pck5": 0.8793103448275862,
+        "mean_px_error": 2.588458299636841,
+        "mean_peak": 0.8674643635749817
+      }
+    ],
+    "angle_mae_deg": 5.165212154388428,
+    "angle_bias_deg": 0.3465881049633026,
+    "angle_p95_deg": 14.277298927307129,
+    "angle_by_hinge": {
+      "-120..-100": {
+        "n": 55,
+        "mae": 3.820976495742798,
+        "bias": 1.1659328937530518
+      },
+      "-100..-80": {
+        "n": 20,
+        "mae": 4.105132102966309,
+        "bias": 0.10851733386516571
+      },
+      "-80..-60": {
+        "n": 18,
+        "mae": 6.7848968505859375,
+        "bias": 6.043697834014893
+      },
+      "-60..-40": {
+        "n": 25,
+        "mae": 4.613147735595703,
+        "bias": 2.3629214763641357
+      },
+      "-40..-20": {
+        "n": 50,
+        "mae": 5.376468658447266,
+        "bias": 1.6345330476760864
+      },
+      "-20..0": {
+        "n": 122,
+        "mae": 5.73258113861084,
+        "bias": -1.7653473615646362
+      }
+    },
+    "angle_sigma_mean_deg": 5.688207149505615,
+    "angle_within_1sigma": 0.7206896551724138
+  },
+  "gates": [
+    {
+      "name": "real_holdout_pck5",
+      "status": "FAIL",
+      "value": 0.7942528735632184,
+      "threshold": 0.9,
+      "op": ">=",
+      "note": "the number that decides shipping"
+    },
+    {
+      "name": "synthetic_val_pck5",
+      "status": "PASS",
+      "value": 0.8538533180140658,
+      "threshold": 0.85,
+      "op": ">=",
+      "note": "guards against catastrophic forgetting"
+    },
+    {
+      "name": "min_keypoint_peak",
+      "status": "PASS",
+      "value": 0.8075122833251953,
+      "threshold": 0.15,
+      "op": ">=",
+      "note": "weakest keypoint must still produce a usable peak"
+    }
+  ],
+  "passed": false
+}

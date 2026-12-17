@@ -19,16 +19,19 @@ using UnityEngine;
 /// </summary>
 public class ForearmDetectorSelfTest : EditorWindow
 {
+    // Set when the model under test has the 2026-10-14 "view" input.
+    private static bool s_ModelHasViewInput;
+
     private const int ModelInputSize = 192;
     private const int HeatmapSize = 48;
 
-    // WAS a const pointing at D:/Unity/RobotKeypointTraining/data — a 192x192 synthetic
+    // WAS a const pointing at D:/data/RobotKeypointTraining/data — a 192x192 synthetic
     // set last written 2026-08-08. No deployed model was trained on it: synth_012
-    // (ft_012's pretrain) used datasets/synthetic/v004-raw, and the fine-tune's real half
+    // (the August 2026 baseline's pretrain) used datasets/synthetic/v004-raw, and the fine-tune's real half
     // is datasets/real/v003. Scoring the shipped model against it measured nothing. Now a
     // field, defaulting to the real set — the one that is actually present locally.
     [SerializeField] private string dataRoot =
-        "D:/Unity/RobotKeypointTraining/datasets/real/v003";
+        "D:/data/RobotKeypointTraining/datasets/real/v003";
     // Was a hardcoded const pointing at Assets/Training/checkpoints/model.onnx — a file
     // that has not been the deployed asset since at least Aug 12. The scene ships
     // Assets/Training/rawftmodel.onnx, so the self-test was validating a DIFFERENT model
@@ -67,7 +70,7 @@ public class ForearmDetectorSelfTest : EditorWindow
     private const string KeypointsNormOutputName = "keypoints_norm";
     private const string PreprocessShaderName = "Hidden/KeypointPreprocess";
     // PCK radius in 192-space. Matches the "PCK@5" the training runs report, so a local
-    // number can be held against ft_012's claimed real PCK@5 of 0.935.
+    // number can be held against the August 2026 baseline's claimed real PCK@5 of 0.935.
     private const float PckThresholdPx = 5f;
     // v003 holds 3230 labelled frames. 20 is a smoke-test size; raise it, or tick
     // testAllImages, to score the whole set without needing the arm or the cluster.
@@ -250,6 +253,7 @@ public class ForearmDetectorSelfTest : EditorWindow
             return $"ERROR: ModelAsset not found at {resolvedModelPath}";
 
         var model = ModelLoader.Load(modelAsset);
+        s_ModelHasViewInput = model.inputs.Exists(i => i.name == ModelViewFeatures.InputName);
         using var worker = new Worker(model, BackendType.GPUCompute);
 
         // ── Preprocess shader ───────────────────────────────────
@@ -535,7 +539,12 @@ public class ForearmDetectorSelfTest : EditorWindow
         // against full-frame ground truth and reports errors in the hundreds of pixels —
         // indistinguishable from a broken model. Map both onto 192-space explicitly.
         var crop = meta.crop_rect;
-        bool hasCrop = crop.width > 0 && crop.height > 0;
+        // Synthetic labels from SyntheticKeypointDataGenerator ALSO carry crop_rect (the
+        // full-frame crop they were cut from), but their image and keypoints are already the
+        // 192px crop. Treating that as a full-frame label mapped every keypoint through a
+        // 960px crop and reported ~145 px errors for a working model.
+        bool labelIsCropSpace = meta.image_width == ModelInputSize && meta.image_height == ModelInputSize;
+        bool hasCrop = crop.width > 0 && crop.height > 0 && !labelIsCropSpace;
         float cropX = hasCrop ? crop.x : 0f;
         float cropY = hasCrop ? crop.y : 0f;
         float cropW = hasCrop ? crop.width
@@ -695,7 +704,18 @@ public class ForearmDetectorSelfTest : EditorWindow
             new TensorShape(1, 3, ModelInputSize, ModelInputSize)))
         {
             TextureConverter.ToTensor(preprocessRT, inputTensor, new TextureTransform());
-            worker.Schedule(inputTensor);
+            if (!s_ModelHasViewInput)
+                worker.Schedule(inputTensor);
+            else
+            {
+                // Keypoint scoring only: feed the all-zero "view not valid" vector, which
+                // the model was trained to handle (view dropout).
+                using var view = new Tensor<float>(new TensorShape(1, ModelViewFeatures.Length),
+                    new float[ModelViewFeatures.Length]);
+                worker.SetInput("image", inputTensor);
+                worker.SetInput(ModelViewFeatures.InputName, view);
+                worker.Schedule();
+            }
         }
 
         // The angle head is what actually drives tracking now: with the direct-angle path

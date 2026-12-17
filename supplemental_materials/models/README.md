@@ -1,26 +1,26 @@
-# Deployable ONNX Models & Provenance Manifests
+# Deployable ONNX Models and Provenance
 
-This directory contains standalone ONNX models optimized for on-device inference (Meta Quest 3 via Unity Sentis) and cryptographic provenance receipts.
+The four models used by the December 2026 system. Each is byte-identical to the copy the Unity app loads from `Assets/Resources/ExperimentModels/`, and its SHA-256 prefix matches `onnx_sha256` in the manifest beside it.
 
-## Model Index
+| File | Role | Parameters | GMAC | Angle MAE, frozen real test (n = 290) | ONNX SHA-256 prefix |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| `ft_016.onnx` | Arm teacher, the default model | 787k | 1.96 | 5.68° | `08fd5c106023dfbe` |
+| `ft_017.onnx` | Arm student s050 | 299k | 0.53 | 5.20° (a) | `b9e25edf82cca72e` |
+| `ft_018.onnx` | Arm student s025 | 151k | 0.28 | 6.74° (a) | `0941939a31064f7d` |
+| `synth_019.onnx` | Leg model, synthetic training only | 788k | - | no real leg data | `a7243ebf6bf44890` |
 
-| Model File | Size | Architecture / Task | Provenance Manifest | Verified PCK@5 |
-| :--- | :--- | :--- | :--- | :--- |
-| **`ft_model.onnx`** | 3.15 MB | Fine-tuned `KeypointHeatmapNet` U-Net keypoint estimator (3 keypoints + angle head) | [`ft_model_provenance.json`](ft_model_provenance.json) | **91.94%** (Real Holdout) |
-| **`rawftmodel.onnx`** | 3.16 MB | Export with raw heatmap and explicit sub-pixel keypoint denormalization | [`rawftmodel_provenance.json`](rawftmodel_provenance.json) | **91.94%** (Real Holdout) |
+(a) From an offline analysis whose output file is not included in this artifact.
 
-## Model Inputs and Outputs
+## Inputs and outputs
 
-- **Input Tensor**: `input` shape `(1, 3, 192, 192)`, normalized RGB image.
-- **Output Tensors**:
-  - `heatmaps`: `(1, 3, 48, 48)` confidence maps for base, elbow, and wrist.
-  - `angle_degrees`: `(1, 1)` estimated joint angle in degrees.
-  - `keypoints_norm`: `(1, 3, 2)` normalized 2D sub-pixel coordinates in `[-1.0, 1.0]`.
+| Tensor | Shape | Content |
+| :--- | :--- | :--- |
+| `image` (input) | (1, 3, 192, 192) | RGB crop, normalised as (x - 0.45) / 0.22 |
+| `view` (input) | (1, 8) | Crop-centre ray (3) and camera up vector (3) in the limb-base frame, crop angular size, valid flag |
+| `heatmaps` | (1, 3, 48, 48) | Keypoint maps: tip, mid, joint |
+| `keypoints_norm` | (1, 3, 2) | Sub-pixel keypoints in [-1, 1] |
+| `presence` | (1, 3) | Probability that each keypoint lies inside the crop |
+| `angle_degrees` | (1, 1) | Joint angle in degrees |
+| `angle_sigma_degrees` | (1, 1) | Learned 1-sigma uncertainty of the angle |
 
-## Cryptographic Provenance
-
-Every model is paired with a JSON manifest specifying:
-- Exact training run ID (`ft_012`)
-- Source PyTorch checkpoint SHA256
-- Exported ONNX SHA256
-- Evaluation metrics on the frozen Quest 3 real-world holdout dataset
+On the headset the models run on qinfer, the project's Vulkan engine (`Tools/QuestInference/engine/` in the Unity project). Unity Sentis is the fallback.

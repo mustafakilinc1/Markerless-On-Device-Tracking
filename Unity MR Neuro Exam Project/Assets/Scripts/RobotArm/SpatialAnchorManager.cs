@@ -14,18 +14,35 @@
 //      a. LocalizeAsync with retry + exponential backoff
 //      b. Instantiate marker prefab, add OVRSpatialAnchor, BindTo
 //      c. Assign cornerIndex, set anchored state, wire DoubleTapped
+//   4. Every corner still missing is restored from its pose relative
+//      to the Guardian boundary (stage) origin, else spawned fresh
+//
+// Boundary-relative poses: the platform refuses to persist anchors for
+//   this package (ERROR_PACKAGE_UNTRUSTED — no registered Meta App ID),
+//   so each corner's pose relative to the stage origin is also stored in
+//   PlayerPrefs on every save and on every release. The stage origin does
+//   not move across app restarts, recenters or reboots.
+//
+// Session world-lock: every marker not being dragged carries an
+//   OVRSpatialAnchor (loaded, or an unsaved session anchor), and
+//   markers are hidden without being deactivated, so they stay fixed
+//   in the room across recenters (headset off/on).
 //
 // Save pipeline (per‑marker via double‑tap, or bulk):
-//   AddComponent<OVRSpatialAnchor> → WhenCreatedAsync →
-//   SaveAnchorAsync → PlayerPrefs → SetAnchored(true)
+//   reuse session OVRSpatialAnchor → wait Created/Localized →
+//   SaveAnchorAsync → PlayerPrefs → erase the superseded saved anchor
+//   (by UUID) → store boundary-relative pose → SetAnchored(true).
+//   If the platform save fails, the boundary-relative pose alone counts
+//   as saved and any older platform anchor for the corner is erased.
 //
 // Erase pipeline:
-//   EraseAnchorAsync per corner → PlayerPrefs.DeleteKey → Destroy
+//   EraseAnchorsAsync(saved UUIDs) → PlayerPrefs.DeleteKey → Destroy
 // ──────────────────────────────────────────────────────────────
 
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
 #if UNITY_ANDROID && !UNITY_EDITOR
 using UnityEngine.Android;
@@ -227,7 +244,7 @@ public class SpatialAnchorManager : MonoBehaviour
         for (int i = 0; i < CornerCount; i++)
         {
             if (_markers[i] != null)
-                _markers[i].DoubleTapped -= OnMarkerDoubleTapped;
+                UnregisterMarker(_markers[i]);
         }
     }
 
@@ -246,21 +263,43 @@ public class SpatialAnchorManager : MonoBehaviour
         Debug.Log($"[SpatialAnchorManager] Step 1/3 – Waiting {wait:F1}s for tracking…");
         yield return new WaitForSeconds(wait);
 
-        if (!_spatialPermissionGranted)
+        if (_spatialPermissionGranted)
+        {
+            yield return LoadPlatformAnchorsCoroutine();
+        }
+        else
         {
             Debug.LogWarning("[SpatialAnchorManager] Spatial-data permission was not granted. " +
-                "Persistent anchors are unavailable; using fresh movable markers for this session.");
-            SpawnFreshMarkers();
-            _loadComplete = true;
-            yield break;
+                "Platform anchors are unavailable; restoring boundary-relative poses only.");
         }
 
+        // ── Step 4: Corners the platform did not restore ─────
+        yield return RestoreRemainingCornersCoroutine();
+
+        _loadComplete = true;
+        Debug.Log("[SpatialAnchorManager] ── Load pipeline finished ──");
+    }
+
+    private IEnumerator LoadPlatformAnchorsCoroutine()
+    {
         // ── Step 2: Read saved UUIDs from PlayerPrefs ────────
         var savedUuids = new List<Guid>();
         for (int i = 0; i < CornerCount; i++)
         {
             string key = $"SavedAnchorUUID_{i}";
             string uuidStr = PlayerPrefs.GetString(key, "");
+
+            // The corner was moved after its last platform save, so the boundary-relative
+            // record is newer than the anchor. Keep the UUID (erased on the next save) but
+            // do not load it.
+            if (!string.IsNullOrEmpty(uuidStr)
+                && TryReadStagePose(i, out _, out bool stageSaved) && !stageSaved)
+            {
+                _savedUuids[i] = uuidStr;
+                Debug.Log($"[SpatialAnchorManager]   Corner {i} – moved since last save; using boundary-relative pose");
+                continue;
+            }
+
             if (!string.IsNullOrEmpty(uuidStr) && Guid.TryParse(uuidStr, out var guid))
             {
                 savedUuids.Add(guid);
@@ -276,9 +315,7 @@ public class SpatialAnchorManager : MonoBehaviour
 
         if (savedUuids.Count == 0)
         {
-            Debug.Log("[SpatialAnchorManager] No saved anchors. Spawning fresh markers.");
-            SpawnFreshMarkers();
-            _loadComplete = true;
+            Debug.Log("[SpatialAnchorManager] No saved platform anchors.");
             yield break;
         }
 
@@ -292,9 +329,9 @@ public class SpatialAnchorManager : MonoBehaviour
         var loadResult = loadTask.GetResult();
         if (!loadResult.Success || unboundBuffer.Count == 0)
         {
+            // An untrusted package (no registered Meta App ID) fails here with
+            // ERROR_PACKAGE_UNTRUSTED in the system log; the boundary-relative poses cover it.
             Debug.LogWarning($"[SpatialAnchorManager] LoadUnboundAnchorsAsync failed or returned 0 anchors. Status: {loadResult.Status}");
-            SpawnFreshMarkers();
-            _loadComplete = true;
             yield break;
         }
 
@@ -363,12 +400,13 @@ public class SpatialAnchorManager : MonoBehaviour
                 continue;
             }
 
-            // Instantiate marker at the anchor's pose
+            // Instantiate marker at the anchor's pose. It must stay active even when
+            // hidden: the bound OVRSpatialAnchor only tracks the room while it updates.
             var markerGo = Instantiate(markerPrefab, anchorPose.position, anchorPose.rotation);
             markerGo.name = $"AnchorMarker_Corner{cornerIdx}";
-            markerGo.SetActive(_markersVisible);
 
-            // Add OVRSpatialAnchor and bind the unbound anchor to it
+            // Add OVRSpatialAnchor and bind the unbound anchor to it (same frame, before
+            // its Start() would create a brand-new anchor instead).
             var anchorComponent = markerGo.AddComponent<OVRSpatialAnchor>();
             unbound.BindTo(anchorComponent);
 
@@ -383,26 +421,51 @@ public class SpatialAnchorManager : MonoBehaviour
             marker.SetCornerIndex(cornerIdx);
             marker.SetAnchored(true);
             marker.SetPinned(_markersPinned);
-            marker.DoubleTapped += OnMarkerDoubleTapped;
-
-            _markers[cornerIdx] = marker;
+            marker.SetVisible(_markersVisible);
+            RegisterMarker(cornerIdx, marker);
             _anchors[cornerIdx] = anchorComponent;
 
             Debug.Log($"[SpatialAnchorManager] ✓ Corner {cornerIdx} bound at {anchorPose.position}");
         }
+    }
 
-        // Spawn fresh markers for any corners that weren't restored
+    /// <summary>
+    /// Places every corner the platform anchors did not restore: at its stored
+    /// boundary-relative pose when there is one, otherwise as a fresh marker.
+    /// </summary>
+    private IEnumerator RestoreRemainingCornersCoroutine()
+    {
+        bool anyStored = false;
+        for (int i = 0; i < CornerCount; i++)
+            if (_markers[i] == null && TryReadStagePose(i, out _, out _))
+                anyStored = true;
+
+        // After a headset reboot the boundary can come up after the app does.
+        if (anyStored)
+        {
+            float start = Time.unscaledTime;
+            while (!TryGetStageInTrackingSpace(out _) && Time.unscaledTime - start < StageWaitTimeout)
+                yield return new WaitForSeconds(0.5f);
+        }
+
         for (int i = 0; i < CornerCount; i++)
         {
-            if (_markers[i] == null)
+            if (_markers[i] != null) continue;
+
+            if (TryRestoreStagePose(i, out Pose pose, out bool saved))
             {
-                Debug.Log($"[SpatialAnchorManager] Corner {i} not restored; spawning fresh marker.");
+                SpawnRestoredMarker(i, pose, saved);
+            }
+            else
+            {
+                if (TryReadStagePose(i, out _, out _))
+                    Debug.LogWarning($"[SpatialAnchorManager] Corner {i} has a stored pose but the boundary " +
+                        "(stage) origin is unavailable; spawning a fresh marker.");
+                else
+                    Debug.Log($"[SpatialAnchorManager] Corner {i} not restored; spawning fresh marker.");
                 SpawnSingleFreshMarker(i);
             }
         }
-
-        _loadComplete = true;
-        Debug.Log("[SpatialAnchorManager] ── Load pipeline finished ──");
     }
 
     /// <summary>Grant state of every required spatial permission, for log context.</summary>
@@ -521,17 +584,151 @@ public class SpatialAnchorManager : MonoBehaviour
 
         var go = Instantiate(markerPrefab, pos, Quaternion.identity);
         go.name = $"AnchorMarker_Corner{cornerIdx}";
-        go.SetActive(_markersVisible);
 
         var marker = go.GetComponent<AnchorMarker>();
         if (marker != null)
         {
             marker.SetCornerIndex(cornerIdx);
             marker.SetPinned(_markersPinned);
-            marker.DoubleTapped += OnMarkerDoubleTapped;
-            _markers[cornerIdx] = marker;
+            marker.SetVisible(_markersVisible);
+            // World-lock it for this session even before it is ever saved.
+            marker.EnsureSessionAnchor();
+            RegisterMarker(cornerIdx, marker);
             Debug.Log($"[SpatialAnchorManager] Fresh marker for corner {cornerIdx} at {pos}");
         }
+    }
+
+    private void SpawnRestoredMarker(int cornerIdx, Pose pose, bool saved)
+    {
+        if (markerPrefab == null)
+        {
+            Debug.LogError("[SpatialAnchorManager] markerPrefab is null!");
+            return;
+        }
+
+        var go = Instantiate(markerPrefab, pose.position, pose.rotation);
+        go.name = $"AnchorMarker_Corner{cornerIdx}";
+
+        var marker = go.GetComponent<AnchorMarker>();
+        if (marker == null)
+        {
+            Debug.LogError("[SpatialAnchorManager] markerPrefab missing AnchorMarker component!");
+            Destroy(go);
+            return;
+        }
+
+        marker.SetCornerIndex(cornerIdx);
+        marker.SetAnchored(saved);
+        marker.SetPinned(_markersPinned);
+        marker.SetVisible(_markersVisible);
+        marker.EnsureSessionAnchor();
+        RegisterMarker(cornerIdx, marker);
+        Debug.Log($"[SpatialAnchorManager] ✓ Corner {cornerIdx} restored from boundary-relative pose " +
+            $"at {pose.position} (saved={saved})");
+    }
+
+    private void RegisterMarker(int cornerIdx, AnchorMarker marker)
+    {
+        marker.DoubleTapped += OnMarkerDoubleTapped;
+        marker.Released += OnMarkerReleased;
+        _markers[cornerIdx] = marker;
+    }
+
+    private void UnregisterMarker(AnchorMarker marker)
+    {
+        marker.DoubleTapped -= OnMarkerDoubleTapped;
+        marker.Released -= OnMarkerReleased;
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //  BOUNDARY-RELATIVE POSES
+    //  Platform anchor persistence is refused for a package that is not
+    //  registered with a Meta App ID (ERROR_PACKAGE_UNTRUSTED, surfaced as
+    //  FailurePermissionInsufficient on save — every device session so far).
+    //  The stage (Guardian boundary) origin is fixed in the room across app
+    //  launches, recenters and reboots, so a pose stored relative to it can
+    //  be put back without any platform storage.
+    // ═══════════════════════════════════════════════════════════
+
+    private const string StagePoseKeyPrefix = "SavedCornerStagePose_";
+    private const float  StageWaitTimeout   = 10f;
+
+    /// <summary>The stage origin expressed in the current tracking space.</summary>
+    private static bool TryGetStageInTrackingSpace(out OVRPose stage)
+    {
+        stage = OVRPose.identity;
+        if (OVRPlugin.GetTrackingOriginType() == OVRPlugin.TrackingOrigin.Stage)
+            return true;
+
+        // Returns Posef.identity on failure. A real stage origin never coincides exactly
+        // with the floor-level origin, which is wherever the headset was at launch.
+        stage = OVRPlugin.GetTrackingTransformRelativePose(OVRPlugin.TrackingOrigin.Stage).ToOVRPose();
+        return stage.position != Vector3.zero || stage.orientation != Quaternion.identity;
+    }
+
+    /// <summary>
+    /// Stores the marker's pose relative to the stage origin. <paramref name="saved"/> is
+    /// false for a placement the user has not confirmed with a save yet.
+    /// </summary>
+    private bool TryStoreStagePose(int cornerIdx, bool saved)
+    {
+        var marker = _markers[cornerIdx];
+        var cam = Camera.main;
+        if (marker == null || cam == null || !TryGetStageInTrackingSpace(out var stage))
+        {
+            Debug.LogWarning($"[SpatialAnchorManager] Corner {cornerIdx}: boundary (stage) origin " +
+                "unavailable; boundary-relative pose not stored.");
+            return false;
+        }
+
+        OVRPose inStage = stage.Inverse() * marker.transform.ToTrackingSpacePose(cam);
+        Vector3 p = inStage.position;
+        Quaternion q = inStage.orientation;
+        PlayerPrefs.SetString(StagePoseKeyPrefix + cornerIdx, string.Format(CultureInfo.InvariantCulture,
+            "{0:R},{1:R},{2:R},{3:R},{4:R},{5:R},{6:R},{7}",
+            p.x, p.y, p.z, q.x, q.y, q.z, q.w, saved ? 1 : 0));
+        PlayerPrefs.Save();
+        return true;
+    }
+
+    private static bool TryReadStagePose(int cornerIdx, out OVRPose inStage, out bool saved)
+    {
+        inStage = OVRPose.identity;
+        saved = false;
+
+        string[] parts = PlayerPrefs.GetString(StagePoseKeyPrefix + cornerIdx, "").Split(',');
+        if (parts.Length != 8) return false;
+
+        var v = new float[7];
+        for (int i = 0; i < v.Length; i++)
+            if (!float.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out v[i]))
+                return false;
+
+        inStage.position = new Vector3(v[0], v[1], v[2]);
+        inStage.orientation = new Quaternion(v[3], v[4], v[5], v[6]);
+        saved = parts[7] == "1";
+        return true;
+    }
+
+    private static bool TryRestoreStagePose(int cornerIdx, out Pose worldPose, out bool saved)
+    {
+        worldPose = Pose.identity;
+        var cam = Camera.main;
+        if (!TryReadStagePose(cornerIdx, out var inStage, out saved)
+            || cam == null || !TryGetStageInTrackingSpace(out var stage))
+            return false;
+
+        OVRPose world = (stage * inStage).ToWorldSpacePose(cam);
+        worldPose = new Pose(world.position, world.orientation);
+        return true;
+    }
+
+    /// <summary>Remembers where a marker was let go, so a placement survives a restart even unsaved.</summary>
+    private void OnMarkerReleased(AnchorMarker marker)
+    {
+        int idx = marker.cornerIndex;
+        if (idx < 0 || idx >= CornerCount || _markers[idx] != marker) return;
+        TryStoreStagePose(idx, saved: false);
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -575,39 +772,84 @@ public class SpatialAnchorManager : MonoBehaviour
             yield break;
         }
 
-        // Erase old anchor if one existed at this corner
-        if (_anchors[cornerIdx] != null)
+        // 1. Platform anchor: relocalises against the room map, so it is preferred when
+        //    the OS allows it. null = saved.
+        string platformFailure = "Spatial-data permission is not granted.";
+        if (_spatialPermissionGranted)
+            yield return SavePlatformAnchorCoroutine(cornerIdx, marker, failure => platformFailure = failure);
+
+        if (marker == null || marker.IsHeld)
         {
-            var eraseTask = _anchors[cornerIdx].EraseAnchorAsync();
-            while (!eraseTask.IsCompleted) yield return null;
-            Debug.Log($"[SpatialAnchorManager]   Old anchor erased: {eraseTask.GetResult().Success}");
-            Destroy(_anchors[cornerIdx]);
-            _anchors[cornerIdx] = null;
-            yield return null; // Wait for the component to be fully destroyed by Unity
+            Finish(false, $"Corner {cornerIdx} was moved while saving.");
+            yield break;
         }
 
-        // For safety, destroy any existing OVRSpatialAnchor component on the marker
-        var existingAnchor = marker.gameObject.GetComponent<OVRSpatialAnchor>();
-        if (existingAnchor != null)
+        // 2. Boundary-relative pose: written on every save, and the only persistence
+        //    when the platform refuses the anchor.
+        bool stageStored = TryStoreStagePose(cornerIdx, saved: true);
+
+        if (platformFailure == null)
         {
-            Destroy(existingAnchor);
-            yield return null; // Wait for it to be fully destroyed by Unity
+            marker.SetAnchored(true);
+            Finish(true, string.Empty);
         }
+        else if (stageStored)
+        {
+            Debug.LogWarning($"[SpatialAnchorManager] Corner {cornerIdx}: platform anchor not saved " +
+                $"({platformFailure}); saved boundary-relative pose instead.");
+            // An older platform anchor would otherwise load this corner at its previous place.
+            yield return ForgetPlatformAnchorCoroutine(cornerIdx);
+            marker.SetAnchored(true);
+            Debug.Log($"[SpatialAnchorManager] ✓ Corner {cornerIdx} saved (boundary-relative).");
+            Finish(true, string.Empty);
+        }
+        else
+        {
+            Finish(false, $"Corner {cornerIdx}: {platformFailure}; boundary fallback unavailable.");
+        }
+    }
 
-        // Create new spatial anchor
-        var anchor = marker.gameObject.AddComponent<OVRSpatialAnchor>();
+    /// <summary>Erases this corner's saved platform anchor, if any, and drops its UUID.</summary>
+    private IEnumerator ForgetPlatformAnchorCoroutine(int cornerIdx)
+    {
+        string uuid = _savedUuids[cornerIdx];
+        _savedUuids[cornerIdx] = "";
+        _anchors[cornerIdx] = null;
+        PlayerPrefs.DeleteKey($"SavedAnchorUUID_{cornerIdx}");
+        PlayerPrefs.Save();
 
-        // Wait for creation
+        if (string.IsNullOrEmpty(uuid) || !Guid.TryParse(uuid, out var guid)) yield break;
+        var eraseTask = OVRSpatialAnchor.EraseAnchorsAsync(Array.Empty<OVRSpatialAnchor>(), new[] { guid });
+        while (!eraseTask.IsCompleted) yield return null;
+        Debug.Log($"[SpatialAnchorManager]   Stale platform anchor {uuid} erased: {eraseTask.GetResult().Success}");
+    }
+
+    /// <summary>
+    /// Persists the marker's OVRSpatialAnchor with the platform. Reports null on success,
+    /// otherwise the reason it failed.
+    /// </summary>
+    private IEnumerator SavePlatformAnchorCoroutine(int cornerIdx, AnchorMarker marker, Action<string> onDone)
+    {
+        // Persist the marker's session anchor (see AnchorMarker.EnsureSessionAnchor) rather
+        // than replacing it: the marker has been world-locked by it since it was released,
+        // so re-creating one would only open a window in which a recenter could move it.
+        // The previously saved anchor for this corner (if any) is erased only after this
+        // save succeeds, so a failed save never loses the last good calibration.
+        var anchor = marker.GetComponent<OVRSpatialAnchor>();
+        if (anchor == null)
+            anchor = marker.gameObject.AddComponent<OVRSpatialAnchor>();
+
+        // Wait for creation. `anchor == null` means it destroyed itself (creation failed)
+        // or the marker was grabbed mid-save, which drops the anchor.
         float timeout = 5f;
         float start = Time.unscaledTime;
-        while (!anchor.Created && (Time.unscaledTime - start) < timeout)
+        while (anchor != null && !anchor.Created && (Time.unscaledTime - start) < timeout)
             yield return null;
 
-        if (!anchor.Created)
+        if (anchor == null || !anchor.Created)
         {
-            Debug.LogError($"[SpatialAnchorManager] Anchor creation timed out for corner {cornerIdx}.");
-            Destroy(anchor);
-            Finish(false, $"Corner {cornerIdx} anchor creation timed out.");
+            Debug.LogError($"[SpatialAnchorManager] Anchor creation failed or timed out for corner {cornerIdx}.");
+            onDone($"Corner {cornerIdx} anchor creation failed.");
             yield break;
         }
 
@@ -615,8 +857,13 @@ public class SpatialAnchorManager : MonoBehaviour
         // yet localized is a known source of confusing SaveAnchorAsync statuses. This is
         // best-effort: a timeout still proceeds to the save, so behaviour only improves.
         float locStart = Time.unscaledTime;
-        while (!anchor.Localized && (Time.unscaledTime - locStart) < timeout)
+        while (anchor != null && !anchor.Localized && (Time.unscaledTime - locStart) < timeout)
             yield return null;
+        if (anchor == null)
+        {
+            onDone($"Corner {cornerIdx} was moved while saving.");
+            yield break;
+        }
         float localizeWaitMs = (Time.unscaledTime - locStart) * 1000f;
         if (!anchor.Localized)
         {
@@ -631,31 +878,49 @@ public class SpatialAnchorManager : MonoBehaviour
         while (!saveTask.IsCompleted) yield return null;
 
         var saveResult = saveTask.GetResult();
+        if (anchor == null)
+        {
+            // Grabbed while the save was in flight — its position is no longer what was saved.
+            onDone($"Corner {cornerIdx} was moved while saving.");
+            yield break;
+        }
         if (!saveResult.Success)
         {
-            // The 2026-08-29 session hit FailurePermissionInsufficient on all 4 corners
-            // while USE_SCENE was granted (the save cleared its own permission early-out),
-            // and the manifest declares both permissions. Print everything the status
-            // could plausibly depend on so one more session settles which it is, instead
-            // of guessing between a permission and a localization cause.
+            // Every device session so far (8/29 → 10/24) failed here with
+            // FailurePermissionInsufficient although both permissions were granted. The
+            // system log names the real cause: the persistence service rejects the package
+            // as untrusted (ERROR_PACKAGE_UNTRUSTED, -10035) because it has no registered
+            // Meta App ID. The caller falls back to the boundary-relative pose.
             Debug.LogError($"[SpatialAnchorManager] SaveAnchorAsync failed for corner {cornerIdx}. " +
                 $"Status: {saveResult.Status} | {DescribePermissions()} | " +
                 $"created={anchor.Created} localized={anchor.Localized} " +
                 $"localizeWait={localizeWaitMs:F0}ms");
-            Destroy(anchor);
-            Finish(false, $"Corner {cornerIdx}: {saveResult.Status}");
+            // Keep the anchor: unsaved, it still world-locks the marker for this session.
+            onDone($"Corner {cornerIdx}: {saveResult.Status}");
             yield break;
         }
 
         // Persist UUID to PlayerPrefs
+        string previousUuid = _savedUuids[cornerIdx];
         _anchors[cornerIdx] = anchor;
         _savedUuids[cornerIdx] = anchor.Uuid.ToString();
         PlayerPrefs.SetString($"SavedAnchorUUID_{cornerIdx}", _savedUuids[cornerIdx]);
         PlayerPrefs.Save();
 
-        marker.SetAnchored(true);
         Debug.Log($"[SpatialAnchorManager] ✓ Corner {cornerIdx} saved. UUID: {_savedUuids[cornerIdx]}");
-        Finish(true, string.Empty);
+        onDone(null);
+
+        // Best-effort cleanup of the anchor this save superseded, so moved corners do not
+        // leak stale anchors in device storage.
+        if (!string.IsNullOrEmpty(previousUuid) && previousUuid != _savedUuids[cornerIdx]
+            && Guid.TryParse(previousUuid, out var previousGuid))
+        {
+            var eraseTask = OVRSpatialAnchor.EraseAnchorsAsync(
+                Array.Empty<OVRSpatialAnchor>(), new[] { previousGuid });
+            while (!eraseTask.IsCompleted) yield return null;
+            Debug.Log($"[SpatialAnchorManager]   Superseded anchor {previousUuid} erased: " +
+                $"{eraseTask.GetResult().Success}");
+        }
     }
 
     /// <summary>Bulk save all unanchored markers.</summary>
@@ -684,18 +949,22 @@ public class SpatialAnchorManager : MonoBehaviour
                 requested++;
         }
 
-        if (!_spatialPermissionGranted)
-        {
-            const string detail = "Spatial-data permission is not granted.";
-            Debug.LogError($"[SpatialAnchorManager] {detail}");
-            onComplete?.Invoke(new AnchorSaveSummary(requested, 0, detail));
-            yield break;
-        }
-
+        // No early-out without spatial permission: SaveSingleAnchorCoroutine skips the
+        // platform anchor and still stores the boundary-relative pose.
         int succeeded = 0;
         string failureDetail = string.Empty;
         for (int i = 0; i < CornerCount; i++)
         {
+            // Pressing A (pin → save) and then the UI Save button starts two bulk saves.
+            // Let the second wait for the first instead of failing with "already being saved".
+            bool wasInFlight = _isSavingCorner[i];
+            while (_isSavingCorner[i]) yield return null;
+            if (wasInFlight && _markers[i] != null && _markers[i].IsAnchored)
+            {
+                succeeded++;
+                continue;
+            }
+
             if (_markers[i] != null && !_markers[i].IsAnchored)
             {
                 bool saved = false;
@@ -732,16 +1001,19 @@ public class SpatialAnchorManager : MonoBehaviour
 
     private IEnumerator EraseAllAndResetCoroutine()
     {
-        // 1. Erase from device storage FIRST (while references are alive)
+        // 1. Erase from device storage FIRST. By UUID, because a marker that was grabbed
+        //    after loading no longer carries the component that was bound to its saved anchor.
+        var savedGuids = new List<Guid>();
         for (int i = 0; i < CornerCount; i++)
         {
-            if (_anchors[i] != null)
-            {
-                // v201: EraseAnchorAsync() → OVRTask<OVRResult<OVRAnchor.EraseResult>>
-                var eraseTask = _anchors[i].EraseAnchorAsync();
-                while (!eraseTask.IsCompleted) yield return null;
-                Debug.Log($"[SpatialAnchorManager]   Corner {i} erase: {eraseTask.GetResult().Success}");
-            }
+            if (!string.IsNullOrEmpty(_savedUuids[i]) && Guid.TryParse(_savedUuids[i], out var g))
+                savedGuids.Add(g);
+        }
+        if (savedGuids.Count > 0)
+        {
+            var eraseTask = OVRSpatialAnchor.EraseAnchorsAsync(Array.Empty<OVRSpatialAnchor>(), savedGuids);
+            while (!eraseTask.IsCompleted) yield return null;
+            Debug.Log($"[SpatialAnchorManager]   Erased {savedGuids.Count} saved anchor(s): {eraseTask.GetResult().Success}");
         }
 
         // 2. Destroy markers, clear state
@@ -749,13 +1021,14 @@ public class SpatialAnchorManager : MonoBehaviour
         {
             if (_markers[i] != null)
             {
-                _markers[i].DoubleTapped -= OnMarkerDoubleTapped;
+                UnregisterMarker(_markers[i]);
                 Destroy(_markers[i].gameObject);
             }
             _markers[i] = null;
             _anchors[i] = null;
             _savedUuids[i] = "";
             PlayerPrefs.DeleteKey($"SavedAnchorUUID_{i}");
+            PlayerPrefs.DeleteKey(StagePoseKeyPrefix + i);
         }
         PlayerPrefs.DeleteKey("MRTrainer.Calibration.AnchorsLocked");
         PlayerPrefs.Save();
@@ -898,6 +1171,49 @@ public class SpatialAnchorManager : MonoBehaviour
         return true;
     }
 
+    /// <summary>
+    /// Moves all four markers rigidly: each goes to <c>toPivot + rotationDelta·(p − fromPivot)</c>
+    /// and turns by <paramref name="rotationDelta"/>, so the base pose moves the same way.
+    /// The markers lose their anchors and are re-locked with fresh session anchors one frame
+    /// later; their boundary-relative poses are stored unsaved, then
+    /// <paramref name="onRelocked"/> runs (e.g. to save). Returns false when the markers are
+    /// not all present.
+    /// </summary>
+    public bool TryApplyRigidCorrection(Vector3 fromPivot, Vector3 toPivot, Quaternion rotationDelta, Action onRelocked)
+    {
+#if UNITY_EDITOR
+        if (simulateInEditor)
+        {
+            // The simulated pose has no yaw; only its position can follow.
+            simulatedAnchorPos = toPivot + rotationDelta * (simulatedAnchorPos - fromPivot);
+            onRelocked?.Invoke();
+            return true;
+        }
+#endif
+        if (!HasValidPose) return false;
+        for (int i = 0; i < CornerCount; i++)
+        {
+            Transform t = _markers[i].transform;
+            _markers[i].MoveTo(toPivot + rotationDelta * (t.position - fromPivot), rotationDelta * t.rotation);
+        }
+        Debug.Log($"[SpatialAnchorManager] Rigid correction: pivot {fromPivot:F3} -> {toPivot:F3}, " +
+                  $"yaw {rotationDelta.eulerAngles.y:F1}°");
+        StartCoroutine(RelockAfterMoveCoroutine(onRelocked));
+        return true;
+    }
+
+    private IEnumerator RelockAfterMoveCoroutine(Action onRelocked)
+    {
+        yield return null;   // the dropped OVRSpatialAnchor components are destroyed at end of frame
+        for (int i = 0; i < CornerCount; i++)
+        {
+            if (_markers[i] == null) continue;
+            _markers[i].EnsureSessionAnchor();
+            TryStoreStagePose(i, saved: false);
+        }
+        onRelocked?.Invoke();
+    }
+
     /// <summary>Center position from all corner markers.</summary>
     public Vector3 GetCenterPosition()
     {
@@ -928,14 +1244,17 @@ public class SpatialAnchorManager : MonoBehaviour
         return Mathf.Atan2(edge.x, edge.z) * Mathf.Rad2Deg;
     }
 
-    /// <summary>Shows or hides all marker visuals.</summary>
+    /// <summary>
+    /// Shows or hides all marker visuals. Markers stay active so their spatial
+    /// anchors keep tracking the room (see <see cref="AnchorMarker.SetVisible"/>).
+    /// </summary>
     public void SetMarkersVisible(bool visible)
     {
         _markersVisible = visible;
         for (int i = 0; i < CornerCount; i++)
         {
             if (_markers[i] != null)
-                _markers[i].gameObject.SetActive(visible);
+                _markers[i].SetVisible(visible);
         }
     }
 

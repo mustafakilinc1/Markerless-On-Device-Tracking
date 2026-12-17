@@ -425,16 +425,8 @@ half4 LoadSplatColTex(uint3 coord)
     return _SplatColor.Load(coord);
 }
 
-SplatData LoadSplatData(uint idx)
+uint SplatOtherStride(uint scaleFmt, uint shFormat)
 {
-    SplatData s = (SplatData)0;
-
-    // figure out raw data offsets / locations
-    uint3 coord = SplatIndexToPixelIndex(idx);
-
-    uint scaleFmt = (_SplatFormat >> 8) & 0xFF;
-    uint shFormat = (_SplatFormat >> 16) & 0xFF;
-
     uint otherStride = 4; // rotation is 10.10.10.2
     if (scaleFmt == VECTOR_FMT_32F)
         otherStride += 12;
@@ -446,6 +438,18 @@ SplatData LoadSplatData(uint idx)
         otherStride += 2;
     if (shFormat > VECTOR_FMT_6)
         otherStride += 2;
+    return otherStride;
+}
+
+// Higher-order SH bands (sh1..sh15) of one splat; sh.col is left zero. Split from the rest of
+// the splat so view-data calculation only pays for it on splats that are visible and shaded
+// with SH order > 0 -- it is the largest per-splat read.
+SplatSHData LoadSplatSH(uint idx)
+{
+    SplatSHData sh = (SplatSHData)0;
+    uint scaleFmt = (_SplatFormat >> 8) & 0xFF;
+    uint shFormat = (_SplatFormat >> 16) & 0xFF;
+    uint otherStride = SplatOtherStride(scaleFmt, shFormat);
     uint otherAddr = idx * otherStride;
 
     uint shStride = 0;
@@ -458,12 +462,6 @@ SplatData LoadSplatData(uint idx)
     else if (shFormat == VECTOR_FMT_6)
         shStride = 32; // 15x ushort, rounded up to multiple of 4
 
-
-    // load raw splat data, which might be chunk-relative
-    s.pos       = LoadSplatPosValue(idx);
-    s.rot       = DecodeRotation(DecodePacked_10_10_10_2(LoadUInt(_SplatOther, otherAddr)));
-    s.scale     = LoadAndDecodeVector(_SplatOther, otherAddr + 4, scaleFmt);
-    half4 col   = LoadSplatColTex(coord);
 
     uint shIndex = idx;
     if (shFormat > VECTOR_FMT_6)
@@ -484,21 +482,21 @@ SplatData LoadSplatData(uint idx)
         uint4 shRaw9 = _SplatSH.Load4(shOffset + 144);
         uint4 shRawA = _SplatSH.Load4(shOffset + 160);
         uint  shRawB = _SplatSH.Load(shOffset + 176);
-        s.sh.sh1.r  = asfloat(shRaw0.x); s.sh.sh1.g =  asfloat(shRaw0.y); s.sh.sh1.b =  asfloat(shRaw0.z);
-        s.sh.sh2.r  = asfloat(shRaw0.w); s.sh.sh2.g =  asfloat(shRaw1.x); s.sh.sh2.b =  asfloat(shRaw1.y);
-        s.sh.sh3.r  = asfloat(shRaw1.z); s.sh.sh3.g =  asfloat(shRaw1.w); s.sh.sh3.b =  asfloat(shRaw2.x);
-        s.sh.sh4.r  = asfloat(shRaw2.y); s.sh.sh4.g =  asfloat(shRaw2.z); s.sh.sh4.b =  asfloat(shRaw2.w);
-        s.sh.sh5.r  = asfloat(shRaw3.x); s.sh.sh5.g =  asfloat(shRaw3.y); s.sh.sh5.b =  asfloat(shRaw3.z);
-        s.sh.sh6.r  = asfloat(shRaw3.w); s.sh.sh6.g =  asfloat(shRaw4.x); s.sh.sh6.b =  asfloat(shRaw4.y);
-        s.sh.sh7.r  = asfloat(shRaw4.z); s.sh.sh7.g =  asfloat(shRaw4.w); s.sh.sh7.b =  asfloat(shRaw5.x);
-        s.sh.sh8.r  = asfloat(shRaw5.y); s.sh.sh8.g =  asfloat(shRaw5.z); s.sh.sh8.b =  asfloat(shRaw5.w);
-        s.sh.sh9.r  = asfloat(shRaw6.x); s.sh.sh9.g =  asfloat(shRaw6.y); s.sh.sh9.b =  asfloat(shRaw6.z);
-        s.sh.sh10.r = asfloat(shRaw6.w); s.sh.sh10.g = asfloat(shRaw7.x); s.sh.sh10.b = asfloat(shRaw7.y);
-        s.sh.sh11.r = asfloat(shRaw7.z); s.sh.sh11.g = asfloat(shRaw7.w); s.sh.sh11.b = asfloat(shRaw8.x);
-        s.sh.sh12.r = asfloat(shRaw8.y); s.sh.sh12.g = asfloat(shRaw8.z); s.sh.sh12.b = asfloat(shRaw8.w);
-        s.sh.sh13.r = asfloat(shRaw9.x); s.sh.sh13.g = asfloat(shRaw9.y); s.sh.sh13.b = asfloat(shRaw9.z);
-        s.sh.sh14.r = asfloat(shRaw9.w); s.sh.sh14.g = asfloat(shRawA.x); s.sh.sh14.b = asfloat(shRawA.y);
-        s.sh.sh15.r = asfloat(shRawA.z); s.sh.sh15.g = asfloat(shRawA.w); s.sh.sh15.b = asfloat(shRawB);
+        sh.sh1.r  = asfloat(shRaw0.x); sh.sh1.g =  asfloat(shRaw0.y); sh.sh1.b =  asfloat(shRaw0.z);
+        sh.sh2.r  = asfloat(shRaw0.w); sh.sh2.g =  asfloat(shRaw1.x); sh.sh2.b =  asfloat(shRaw1.y);
+        sh.sh3.r  = asfloat(shRaw1.z); sh.sh3.g =  asfloat(shRaw1.w); sh.sh3.b =  asfloat(shRaw2.x);
+        sh.sh4.r  = asfloat(shRaw2.y); sh.sh4.g =  asfloat(shRaw2.z); sh.sh4.b =  asfloat(shRaw2.w);
+        sh.sh5.r  = asfloat(shRaw3.x); sh.sh5.g =  asfloat(shRaw3.y); sh.sh5.b =  asfloat(shRaw3.z);
+        sh.sh6.r  = asfloat(shRaw3.w); sh.sh6.g =  asfloat(shRaw4.x); sh.sh6.b =  asfloat(shRaw4.y);
+        sh.sh7.r  = asfloat(shRaw4.z); sh.sh7.g =  asfloat(shRaw4.w); sh.sh7.b =  asfloat(shRaw5.x);
+        sh.sh8.r  = asfloat(shRaw5.y); sh.sh8.g =  asfloat(shRaw5.z); sh.sh8.b =  asfloat(shRaw5.w);
+        sh.sh9.r  = asfloat(shRaw6.x); sh.sh9.g =  asfloat(shRaw6.y); sh.sh9.b =  asfloat(shRaw6.z);
+        sh.sh10.r = asfloat(shRaw6.w); sh.sh10.g = asfloat(shRaw7.x); sh.sh10.b = asfloat(shRaw7.y);
+        sh.sh11.r = asfloat(shRaw7.z); sh.sh11.g = asfloat(shRaw7.w); sh.sh11.b = asfloat(shRaw8.x);
+        sh.sh12.r = asfloat(shRaw8.y); sh.sh12.g = asfloat(shRaw8.z); sh.sh12.b = asfloat(shRaw8.w);
+        sh.sh13.r = asfloat(shRaw9.x); sh.sh13.g = asfloat(shRaw9.y); sh.sh13.b = asfloat(shRaw9.z);
+        sh.sh14.r = asfloat(shRaw9.w); sh.sh14.g = asfloat(shRawA.x); sh.sh14.b = asfloat(shRawA.y);
+        sh.sh15.r = asfloat(shRawA.z); sh.sh15.g = asfloat(shRawA.w); sh.sh15.b = asfloat(shRawB);
     }
     else if (shFormat == VECTOR_FMT_16 || shFormat > VECTOR_FMT_6)
     {
@@ -506,60 +504,105 @@ SplatData LoadSplatData(uint idx)
         uint4 shRaw3 = _SplatSH.Load4(shOffset + 48);
         uint4 shRaw4 = _SplatSH.Load4(shOffset + 64);
         uint3 shRaw5 = _SplatSH.Load3(shOffset + 80);
-        s.sh.sh1.r  = f16tof32(shRaw0.x      ); s.sh.sh1.g =  f16tof32(shRaw0.x >> 16); s.sh.sh1.b =  f16tof32(shRaw0.y      );
-        s.sh.sh2.r  = f16tof32(shRaw0.y >> 16); s.sh.sh2.g =  f16tof32(shRaw0.z      ); s.sh.sh2.b =  f16tof32(shRaw0.z >> 16);
-        s.sh.sh3.r  = f16tof32(shRaw0.w      ); s.sh.sh3.g =  f16tof32(shRaw0.w >> 16); s.sh.sh3.b =  f16tof32(shRaw1.x      );
-        s.sh.sh4.r  = f16tof32(shRaw1.x >> 16); s.sh.sh4.g =  f16tof32(shRaw1.y      ); s.sh.sh4.b =  f16tof32(shRaw1.y >> 16);
-        s.sh.sh5.r  = f16tof32(shRaw1.z      ); s.sh.sh5.g =  f16tof32(shRaw1.z >> 16); s.sh.sh5.b =  f16tof32(shRaw1.w      );
-        s.sh.sh6.r  = f16tof32(shRaw1.w >> 16); s.sh.sh6.g =  f16tof32(shRaw2.x      ); s.sh.sh6.b =  f16tof32(shRaw2.x >> 16);
-        s.sh.sh7.r  = f16tof32(shRaw2.y      ); s.sh.sh7.g =  f16tof32(shRaw2.y >> 16); s.sh.sh7.b =  f16tof32(shRaw2.z      );
-        s.sh.sh8.r  = f16tof32(shRaw2.z >> 16); s.sh.sh8.g =  f16tof32(shRaw2.w      ); s.sh.sh8.b =  f16tof32(shRaw2.w >> 16);
-        s.sh.sh9.r  = f16tof32(shRaw3.x      ); s.sh.sh9.g =  f16tof32(shRaw3.x >> 16); s.sh.sh9.b =  f16tof32(shRaw3.y      );
-        s.sh.sh10.r = f16tof32(shRaw3.y >> 16); s.sh.sh10.g = f16tof32(shRaw3.z      ); s.sh.sh10.b = f16tof32(shRaw3.z >> 16);
-        s.sh.sh11.r = f16tof32(shRaw3.w      ); s.sh.sh11.g = f16tof32(shRaw3.w >> 16); s.sh.sh11.b = f16tof32(shRaw4.x      );
-        s.sh.sh12.r = f16tof32(shRaw4.x >> 16); s.sh.sh12.g = f16tof32(shRaw4.y      ); s.sh.sh12.b = f16tof32(shRaw4.y >> 16);
-        s.sh.sh13.r = f16tof32(shRaw4.z      ); s.sh.sh13.g = f16tof32(shRaw4.z >> 16); s.sh.sh13.b = f16tof32(shRaw4.w      );
-        s.sh.sh14.r = f16tof32(shRaw4.w >> 16); s.sh.sh14.g = f16tof32(shRaw5.x      ); s.sh.sh14.b = f16tof32(shRaw5.x >> 16);
-        s.sh.sh15.r = f16tof32(shRaw5.y      ); s.sh.sh15.g = f16tof32(shRaw5.y >> 16); s.sh.sh15.b = f16tof32(shRaw5.z      );
+        sh.sh1.r  = f16tof32(shRaw0.x      ); sh.sh1.g =  f16tof32(shRaw0.x >> 16); sh.sh1.b =  f16tof32(shRaw0.y      );
+        sh.sh2.r  = f16tof32(shRaw0.y >> 16); sh.sh2.g =  f16tof32(shRaw0.z      ); sh.sh2.b =  f16tof32(shRaw0.z >> 16);
+        sh.sh3.r  = f16tof32(shRaw0.w      ); sh.sh3.g =  f16tof32(shRaw0.w >> 16); sh.sh3.b =  f16tof32(shRaw1.x      );
+        sh.sh4.r  = f16tof32(shRaw1.x >> 16); sh.sh4.g =  f16tof32(shRaw1.y      ); sh.sh4.b =  f16tof32(shRaw1.y >> 16);
+        sh.sh5.r  = f16tof32(shRaw1.z      ); sh.sh5.g =  f16tof32(shRaw1.z >> 16); sh.sh5.b =  f16tof32(shRaw1.w      );
+        sh.sh6.r  = f16tof32(shRaw1.w >> 16); sh.sh6.g =  f16tof32(shRaw2.x      ); sh.sh6.b =  f16tof32(shRaw2.x >> 16);
+        sh.sh7.r  = f16tof32(shRaw2.y      ); sh.sh7.g =  f16tof32(shRaw2.y >> 16); sh.sh7.b =  f16tof32(shRaw2.z      );
+        sh.sh8.r  = f16tof32(shRaw2.z >> 16); sh.sh8.g =  f16tof32(shRaw2.w      ); sh.sh8.b =  f16tof32(shRaw2.w >> 16);
+        sh.sh9.r  = f16tof32(shRaw3.x      ); sh.sh9.g =  f16tof32(shRaw3.x >> 16); sh.sh9.b =  f16tof32(shRaw3.y      );
+        sh.sh10.r = f16tof32(shRaw3.y >> 16); sh.sh10.g = f16tof32(shRaw3.z      ); sh.sh10.b = f16tof32(shRaw3.z >> 16);
+        sh.sh11.r = f16tof32(shRaw3.w      ); sh.sh11.g = f16tof32(shRaw3.w >> 16); sh.sh11.b = f16tof32(shRaw4.x      );
+        sh.sh12.r = f16tof32(shRaw4.x >> 16); sh.sh12.g = f16tof32(shRaw4.y      ); sh.sh12.b = f16tof32(shRaw4.y >> 16);
+        sh.sh13.r = f16tof32(shRaw4.z      ); sh.sh13.g = f16tof32(shRaw4.z >> 16); sh.sh13.b = f16tof32(shRaw4.w      );
+        sh.sh14.r = f16tof32(shRaw4.w >> 16); sh.sh14.g = f16tof32(shRaw5.x      ); sh.sh14.b = f16tof32(shRaw5.x >> 16);
+        sh.sh15.r = f16tof32(shRaw5.y      ); sh.sh15.g = f16tof32(shRaw5.y >> 16); sh.sh15.b = f16tof32(shRaw5.z      );
     }
     else if (shFormat == VECTOR_FMT_11)
     {
         uint4 shRaw2 = _SplatSH.Load4(shOffset + 32);
         uint3 shRaw3 = _SplatSH.Load3(shOffset + 48);
-        s.sh.sh1 =  DecodePacked_11_10_11(shRaw0.x);
-        s.sh.sh2 =  DecodePacked_11_10_11(shRaw0.y);
-        s.sh.sh3 =  DecodePacked_11_10_11(shRaw0.z);
-        s.sh.sh4 =  DecodePacked_11_10_11(shRaw0.w);
-        s.sh.sh5 =  DecodePacked_11_10_11(shRaw1.x);
-        s.sh.sh6 =  DecodePacked_11_10_11(shRaw1.y);
-        s.sh.sh7 =  DecodePacked_11_10_11(shRaw1.z);
-        s.sh.sh8 =  DecodePacked_11_10_11(shRaw1.w);
-        s.sh.sh9 =  DecodePacked_11_10_11(shRaw2.x);
-        s.sh.sh10 = DecodePacked_11_10_11(shRaw2.y);
-        s.sh.sh11 = DecodePacked_11_10_11(shRaw2.z);
-        s.sh.sh12 = DecodePacked_11_10_11(shRaw2.w);
-        s.sh.sh13 = DecodePacked_11_10_11(shRaw3.x);
-        s.sh.sh14 = DecodePacked_11_10_11(shRaw3.y);
-        s.sh.sh15 = DecodePacked_11_10_11(shRaw3.z);
+        sh.sh1 =  DecodePacked_11_10_11(shRaw0.x);
+        sh.sh2 =  DecodePacked_11_10_11(shRaw0.y);
+        sh.sh3 =  DecodePacked_11_10_11(shRaw0.z);
+        sh.sh4 =  DecodePacked_11_10_11(shRaw0.w);
+        sh.sh5 =  DecodePacked_11_10_11(shRaw1.x);
+        sh.sh6 =  DecodePacked_11_10_11(shRaw1.y);
+        sh.sh7 =  DecodePacked_11_10_11(shRaw1.z);
+        sh.sh8 =  DecodePacked_11_10_11(shRaw1.w);
+        sh.sh9 =  DecodePacked_11_10_11(shRaw2.x);
+        sh.sh10 = DecodePacked_11_10_11(shRaw2.y);
+        sh.sh11 = DecodePacked_11_10_11(shRaw2.z);
+        sh.sh12 = DecodePacked_11_10_11(shRaw2.w);
+        sh.sh13 = DecodePacked_11_10_11(shRaw3.x);
+        sh.sh14 = DecodePacked_11_10_11(shRaw3.y);
+        sh.sh15 = DecodePacked_11_10_11(shRaw3.z);
     }
     else if (shFormat == VECTOR_FMT_6)
     {
-        s.sh.sh1 =  DecodePacked_5_6_5(shRaw0.x);
-        s.sh.sh2 =  DecodePacked_5_6_5(shRaw0.x >> 16);
-        s.sh.sh3 =  DecodePacked_5_6_5(shRaw0.y);
-        s.sh.sh4 =  DecodePacked_5_6_5(shRaw0.y >> 16);
-        s.sh.sh5 =  DecodePacked_5_6_5(shRaw0.z);
-        s.sh.sh6 =  DecodePacked_5_6_5(shRaw0.z >> 16);
-        s.sh.sh7 =  DecodePacked_5_6_5(shRaw0.w);
-        s.sh.sh8 =  DecodePacked_5_6_5(shRaw0.w >> 16);
-        s.sh.sh9 =  DecodePacked_5_6_5(shRaw1.x);
-        s.sh.sh10 = DecodePacked_5_6_5(shRaw1.x >> 16);
-        s.sh.sh11 = DecodePacked_5_6_5(shRaw1.y);
-        s.sh.sh12 = DecodePacked_5_6_5(shRaw1.y >> 16);
-        s.sh.sh13 = DecodePacked_5_6_5(shRaw1.z);
-        s.sh.sh14 = DecodePacked_5_6_5(shRaw1.z >> 16);
-        s.sh.sh15 = DecodePacked_5_6_5(shRaw1.w);
+        sh.sh1 =  DecodePacked_5_6_5(shRaw0.x);
+        sh.sh2 =  DecodePacked_5_6_5(shRaw0.x >> 16);
+        sh.sh3 =  DecodePacked_5_6_5(shRaw0.y);
+        sh.sh4 =  DecodePacked_5_6_5(shRaw0.y >> 16);
+        sh.sh5 =  DecodePacked_5_6_5(shRaw0.z);
+        sh.sh6 =  DecodePacked_5_6_5(shRaw0.z >> 16);
+        sh.sh7 =  DecodePacked_5_6_5(shRaw0.w);
+        sh.sh8 =  DecodePacked_5_6_5(shRaw0.w >> 16);
+        sh.sh9 =  DecodePacked_5_6_5(shRaw1.x);
+        sh.sh10 = DecodePacked_5_6_5(shRaw1.x >> 16);
+        sh.sh11 = DecodePacked_5_6_5(shRaw1.y);
+        sh.sh12 = DecodePacked_5_6_5(shRaw1.y >> 16);
+        sh.sh13 = DecodePacked_5_6_5(shRaw1.z);
+        sh.sh14 = DecodePacked_5_6_5(shRaw1.z >> 16);
+        sh.sh15 = DecodePacked_5_6_5(shRaw1.w);
     }
+
+    // if raw data is chunk-relative, convert to final values by interpolating between chunk min/max
+    uint chunkIdx = idx / kChunkSize;
+    if (chunkIdx < _SplatChunkCount && shFormat > VECTOR_FMT_32F && shFormat <= VECTOR_FMT_6)
+    {
+        SplatChunkInfo chunk = _SplatChunks[chunkIdx];
+        half3 shMin = half3(f16tof32(chunk.shR    ), f16tof32(chunk.shG    ), f16tof32(chunk.shB    ));
+        half3 shMax = half3(f16tof32(chunk.shR>>16), f16tof32(chunk.shG>>16), f16tof32(chunk.shB>>16));
+        sh.sh1    = lerp(shMin, shMax, sh.sh1 );
+        sh.sh2    = lerp(shMin, shMax, sh.sh2 );
+        sh.sh3    = lerp(shMin, shMax, sh.sh3 );
+        sh.sh4    = lerp(shMin, shMax, sh.sh4 );
+        sh.sh5    = lerp(shMin, shMax, sh.sh5 );
+        sh.sh6    = lerp(shMin, shMax, sh.sh6 );
+        sh.sh7    = lerp(shMin, shMax, sh.sh7 );
+        sh.sh8    = lerp(shMin, shMax, sh.sh8 );
+        sh.sh9    = lerp(shMin, shMax, sh.sh9 );
+        sh.sh10   = lerp(shMin, shMax, sh.sh10);
+        sh.sh11   = lerp(shMin, shMax, sh.sh11);
+        sh.sh12   = lerp(shMin, shMax, sh.sh12);
+        sh.sh13   = lerp(shMin, shMax, sh.sh13);
+        sh.sh14   = lerp(shMin, shMax, sh.sh14);
+        sh.sh15   = lerp(shMin, shMax, sh.sh15);
+    }
+    return sh;
+}
+
+// Position, rotation, scale, opacity and base colour (sh.col) of one splat, without the
+// higher-order SH bands (see LoadSplatSH).
+SplatData LoadSplatDataNoSH(uint idx)
+{
+    SplatData s = (SplatData)0;
+
+    // figure out raw data offsets / locations
+    uint3 coord = SplatIndexToPixelIndex(idx);
+
+    uint scaleFmt = (_SplatFormat >> 8) & 0xFF;
+    uint shFormat = (_SplatFormat >> 16) & 0xFF;
+    uint otherAddr = idx * SplatOtherStride(scaleFmt, shFormat);
+
+    // load raw splat data, which might be chunk-relative
+    s.pos       = LoadSplatPosValue(idx);
+    s.rot       = DecodeRotation(DecodePacked_10_10_10_2(LoadUInt(_SplatOther, otherAddr)));
+    s.scale     = LoadAndDecodeVector(_SplatOther, otherAddr + 4, scaleFmt);
+    half4 col   = LoadSplatColTex(coord);
 
     // if raw data is chunk-relative, convert to final values by interpolating between chunk min/max
     uint chunkIdx = idx / kChunkSize;
@@ -572,8 +615,6 @@ SplatData LoadSplatData(uint idx)
         half3 sclMax = half3(f16tof32(chunk.sclX>>16), f16tof32(chunk.sclY>>16), f16tof32(chunk.sclZ>>16));
         half4 colMin = half4(f16tof32(chunk.colR    ), f16tof32(chunk.colG    ), f16tof32(chunk.colB    ), f16tof32(chunk.colA    ));
         half4 colMax = half4(f16tof32(chunk.colR>>16), f16tof32(chunk.colG>>16), f16tof32(chunk.colB>>16), f16tof32(chunk.colA>>16));
-        half3 shMin = half3(f16tof32(chunk.shR    ), f16tof32(chunk.shG    ), f16tof32(chunk.shB    ));
-        half3 shMax = half3(f16tof32(chunk.shR>>16), f16tof32(chunk.shG>>16), f16tof32(chunk.shB>>16));
         s.pos = lerp(posMin, posMax, s.pos);
         s.scale     = lerp(sclMin, sclMax, s.scale);
         s.scale *= s.scale;
@@ -581,29 +622,19 @@ SplatData LoadSplatData(uint idx)
         s.scale *= s.scale;
         col   = lerp(colMin, colMax, col);
         col.a = InvSquareCentered01(col.a);
-
-        if (shFormat > VECTOR_FMT_32F && shFormat <= VECTOR_FMT_6)
-        {
-            s.sh.sh1    = lerp(shMin, shMax, s.sh.sh1 );
-            s.sh.sh2    = lerp(shMin, shMax, s.sh.sh2 );
-            s.sh.sh3    = lerp(shMin, shMax, s.sh.sh3 );
-            s.sh.sh4    = lerp(shMin, shMax, s.sh.sh4 );
-            s.sh.sh5    = lerp(shMin, shMax, s.sh.sh5 );
-            s.sh.sh6    = lerp(shMin, shMax, s.sh.sh6 );
-            s.sh.sh7    = lerp(shMin, shMax, s.sh.sh7 );
-            s.sh.sh8    = lerp(shMin, shMax, s.sh.sh8 );
-            s.sh.sh9    = lerp(shMin, shMax, s.sh.sh9 );
-            s.sh.sh10   = lerp(shMin, shMax, s.sh.sh10);
-            s.sh.sh11   = lerp(shMin, shMax, s.sh.sh11);
-            s.sh.sh12   = lerp(shMin, shMax, s.sh.sh12);
-            s.sh.sh13   = lerp(shMin, shMax, s.sh.sh13);
-            s.sh.sh14   = lerp(shMin, shMax, s.sh.sh14);
-            s.sh.sh15   = lerp(shMin, shMax, s.sh.sh15);
-        }
     }
     s.opacity   = col.a;
     s.sh.col    = col.rgb;
 
+    return s;
+}
+
+SplatData LoadSplatData(uint idx)
+{
+    SplatData s = LoadSplatDataNoSH(idx);
+    half3 col = s.sh.col;
+    s.sh = LoadSplatSH(idx);
+    s.sh.col = col;
     return s;
 }
 
@@ -613,6 +644,26 @@ struct SplatViewData
     float2 axis1, axis2;
     uint2 color; // 4xFP16
 };
+
+// Splats are drawn as batches of quads from one shared index buffer rather than one tiny
+// 2-triangle instance per splat: instance = batch, vertex id / 4 = splat within the batch.
+// The batch size comes from C# (GaussianSplatRenderSystem.kSplatsPerBatch) as a uniform, so
+// the index buffer, the draw args and these shaders can never disagree, not even while the
+// editor recompiles one before the other (a mismatch multiplies the vertex count and hangs the GPU).
+uint _SplatsPerBatch;
+// Indirect draw args layout: [0..4] indexed-draw args, [5] visible splat count.
+#define DRAW_ARGS_VISIBLE 5
+
+// Half-extent of a splat's quad, in the quad's own units: the fragment shader evaluates
+// alpha = opacity * exp(-dot(p, p)) over p in [-extent, extent]^2 and discards alpha < 1/255.
+// Past sqrt(ln(255 * opacity)) every fragment would be discarded anyway, so low-opacity
+// splats get a tighter quad that produces the exact same pixels with less rasterization.
+// Capped at 2, the original fixed extent. Negative opacity marks an editor-selected splat,
+// which is drawn boosted and keeps the full quad.
+float SplatQuadExtent(float opacity)
+{
+    return opacity < 0 ? 2.0 : min(2.0, sqrt(max(log(255.0 * opacity), 0.0)));
+}
 
 // If we are rendering into backbuffer directly (e.g. HDR off, no postprocessing),
 // the color target texture is a render target (so projection is upside down),

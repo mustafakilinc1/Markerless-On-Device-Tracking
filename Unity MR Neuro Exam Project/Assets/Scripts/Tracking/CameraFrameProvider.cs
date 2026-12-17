@@ -36,9 +36,13 @@
 // ──────────────────────────────────────────────────────────────
 
 using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
 using Meta.XR;
 using Unity.Collections;
 using UnityEngine;
+using Debug = UnityEngine.Debug;
 
 public class CameraFrameProvider : MonoBehaviour
 {
@@ -52,6 +56,15 @@ public class CameraFrameProvider : MonoBehaviour
 
     public bool IsStreaming { get; private set; }
     public float FrameTimestamp { get; private set; }
+
+    /// <summary>
+    /// Sensor capture → this script noticing the image (ms), from the camera's own
+    /// timestamp. FrameTimestamp is the notice time, so every latency the detector reports
+    /// excludes this. Diagnostic only: KalmanPoseFusion's calibrated vision/BLE offset already
+    /// absorbs it, and re-basing the timestamps would void that calibration. NaN when the
+    /// camera clock does not line up with UTC (age outside 0–1000 ms).
+    /// </summary>
+    public float LastCameraLagMs { get; private set; } = float.NaN;
     public CameraIntrinsics Intrinsics { get; private set; }
 
     // ── Inspector ───────────────────────────────────────────────
@@ -79,8 +92,15 @@ public class CameraFrameProvider : MonoBehaviour
              "(SplatPoseOptimizer — see KalmanPoseFusion) also unconditionally " +
              "subscribed to every camera frame, tripled its own GPU load too, and the " +
              "app collapsed to ~18 fps. Do not raise this again without first profiling " +
-             "the detector's per-cycle GPU cost on-device.")]
-    [SerializeField] private int requestedFPS = 10;
+             "the detector's per-cycle GPU cost on-device.\n\n" +
+             "Raised to 30 on 2026-10-04 after both conditions changed: the detector cycle is " +
+             "now ~130 ms on-device and SplatPoseOptimizer returns immediately under the " +
+             "SparseAnalytic backend. Throughput is still gated by the detector, but the " +
+             "frame it dispatches next is the newest one held while busy — at 10 Hz that " +
+             "frame is on average ~50 ms old before inference even starts, at 30 Hz ~17 ms. " +
+             "The extra cost is one 1280x960 blit + mip build per camera frame. " +
+             "Watch the HUD's e2e figure (capture → result) to see the effect.")]
+    [SerializeField] private int requestedFPS = 30;
 
     [Header("Latency Compensation")]
     [Tooltip("Estimated passthrough camera latency in seconds (Quest 3 ≈ 20-40ms).")]
@@ -97,6 +117,52 @@ public class CameraFrameProvider : MonoBehaviour
 
     // Passthrough camera access (Meta MRUK — XR_METAX1_passthrough_camera_data)
     private PassthroughCameraAccess _passthroughCamera;
+
+    // ── Secondary camera (stereo capture) ───────────────────────
+    // The OTHER passthrough camera, opened only while a capture session asks for stereo
+    // pairs (MRUK supports one PassthroughCameraAccess per CameraPosition). Its pose is
+    // NOT recomposed from the head: it is the primary camera-to-world times a fixed
+    // lens-to-lens transform measured from both GetCameraPose() calls, so both images
+    // share the primary timing/latency model and the stereo geometry stays rigid.
+    [Header("Secondary Camera (stereo capture)")]
+    [Tooltip("Allow capture sessions to open the second passthrough camera and save stereo " +
+             "pairs. Costs a second camera stream only while capture is on.")]
+    [SerializeField] private bool allowSecondaryCamera = true;
+    private PassthroughCameraAccess _secondary;
+    private RenderTexture _secondaryRT;
+    private int _secondaryFrameCount;
+    private DateTime _primaryTimestamp, _secondaryTimestamp;
+    private Vector3 _relPosSum;
+    private Quaternion _relRotFirst = Quaternion.identity;
+    private Vector4 _relRotSum;
+    private int _relSamples;
+    private const int MinRelSamples = 10, MaxRelSamples = 120;
+    private const double MaxRelSampleSkewMs = 5.0;
+
+    /// <summary>Latest secondary-camera frame (full resolution, no mips), or null.</summary>
+    public RenderTexture SecondaryFrameRT => _secondaryRT;
+    /// <summary>True once the secondary stream is delivering and the lens-to-lens transform
+    /// has enough samples to be trusted.</summary>
+    public bool SecondaryReady => _secondaryRT != null && _secondaryFrameCount > 0 && _relSamples >= MinRelSamples;
+    /// <summary>Secondary camera pose expressed in the primary camera frame.</summary>
+    public Matrix4x4 PrimaryToSecondary
+    {
+        get
+        {
+            if (_relSamples == 0) return Matrix4x4.identity;
+            var q = new Quaternion(_relRotSum.x, _relRotSum.y, _relRotSum.z, _relRotSum.w).normalized;
+            return Matrix4x4.TRS(_relPosSum / _relSamples, q, Vector3.one);
+        }
+    }
+    public float StereoBaselineM => _relSamples > 0 ? (_relPosSum / _relSamples).magnitude : 0f;
+    public int StereoRelSamples => _relSamples;
+    /// <summary>Secondary intrinsics mapped to the secondary frame size.</summary>
+    public CameraIntrinsics SecondaryIntrinsics { get; private set; }
+    /// <summary>Secondary minus primary image timestamp of the latest frames (ms).</summary>
+    public float SecondaryTimeOffsetMs =>
+        _secondaryTimestamp != default && _primaryTimestamp != default
+            ? (float)(_secondaryTimestamp - _primaryTimestamp).TotalMilliseconds : float.NaN;
+    public string SecondaryCameraName => _secondary != null ? _secondary.CameraPosition.ToString() : "";
 
     // Legacy — kept for Editor simulation and fallback
     private WebCamTexture _webCamTexture;
@@ -182,10 +248,26 @@ public class CameraFrameProvider : MonoBehaviour
         // Configure and start — disable first to avoid
         // "MaxFramerate can only be changed while not running" error
         _passthroughCamera.enabled = false;
+        // Latency experiment (12/3): <persistentDataPath>/camfps.txt overrides requestedFPS
+        // so 30 vs 60 Hz can be compared on device without a rebuild.
+        try
+        {
+            string fpsPath = System.IO.Path.Combine(Application.persistentDataPath, "camfps.txt");
+            if (System.IO.File.Exists(fpsPath)
+                && int.TryParse(System.IO.File.ReadAllText(fpsPath).Trim(), out int fpsOverride)
+                && fpsOverride > 0)
+            {
+                requestedFPS = fpsOverride;
+                Debug.Log($"[CameraFrameProvider] camfps.txt override: requestedFPS={requestedFPS}");
+            }
+        }
+        catch (System.Exception ex) { Debug.LogWarning($"[CameraFrameProvider] camfps.txt read failed: {ex.Message}"); }
         _passthroughCamera.RequestedResolution = new Vector2Int(trackingWidth, trackingHeight);
         _passthroughCamera.MaxFramerate = requestedFPS;
         _passthroughCamera.CameraPosition = PassthroughCameraAccess.CameraPositionType.Right;
-        _passthroughCamera.enabled = true;
+        // camdirect.txt mode 2 (CamDirect.cs): leave MRUK's camera closed so the Camera2 probe owns it.
+        if (!CamDirect.DisableMruk) _passthroughCamera.enabled = true;
+        else Debug.Log("[CameraFrameProvider] camdirect mode 2: MRUK PassthroughCameraAccess NOT enabled.");
 
         // Wait briefly then check if the feature is supported
         yield return new WaitForSeconds(0.5f);
@@ -202,6 +284,7 @@ public class CameraFrameProvider : MonoBehaviour
             $"Will capture at {trackingWidth}x{trackingHeight} @ {requestedFPS}fps.");
         _initialized = true;
         IsStreaming = true;
+        if (CamDirect.Direct) InitDirectMode();
 #else
         if (!simulateInEditor)
         {
@@ -215,6 +298,7 @@ public class CameraFrameProvider : MonoBehaviour
     private void Update()
     {
         if (_permissionDenied || !_initialized) return;
+        _updateStartT = Time.realtimeSinceStartup;
 
 #if UNITY_EDITOR
         if (simulateInEditor)
@@ -224,6 +308,7 @@ public class CameraFrameProvider : MonoBehaviour
         }
 #elif UNITY_ANDROID
         UpdatePassthroughFrame();
+        UpdateSecondaryFrame();
 #else
         // Legacy WebCamTexture fallback (standalone / non-Android platforms)
         if (_webCamTexture != null && _webCamTexture.isPlaying
@@ -240,7 +325,7 @@ public class CameraFrameProvider : MonoBehaviour
             FrameTimestamp = Time.realtimeSinceStartup;
             EnsureGPUFrameRT();
             BlitToFrameRT(_webCamTexture);
-            FireFrameEvent(_gpuFrameRT);
+            FireFrameEvent(_gpuFrameRT, "webcam", default);
         }
 #endif
     }
@@ -249,7 +334,123 @@ public class CameraFrameProvider : MonoBehaviour
     {
         StopCamera();
         if (_gpuFrameRT != null) { _gpuFrameRT.Release(); Destroy(_gpuFrameRT); }
+        if (_secondaryRT != null) { _secondaryRT.Release(); Destroy(_secondaryRT); }
         if (_frameTex != null) { Destroy(_frameTex); _frameTex = null; }
+    }
+
+    // ── CamLag: earlier frame notice + split measurement ────────
+    // MRUK's PassthroughCameraAccess (DefaultExecutionOrder -100) polls the native
+    // CameraGetLatestImage once per Unity frame, in its Update. A camera frame that lands
+    // later in the frame (or while a detection blocks the main thread) is only noticed on
+    // the next Update. The native side (libmrutilitykitshared: PcaCameraAndroid /
+    // PcaCameraOpenXR) has no callback, so the only way to notice sooner is to poll again.
+    // Modes: 0 = Update only (baseline), 1 = + LateUpdate poll, 2 = + onBeforeRender poll.
+    // Mode comes from <persistentDataPath>/camlag_mode.txt: "0"/"1"/"2" fixed, "ab" cycles
+    // 0,1,2 every summary window (for on-device comparison). No file = default below.
+    private const int DefaultCamLagMode = 2;
+    private int _camLagMode = DefaultCamLagMode;
+    private bool _camLagCycle;
+    private MethodInfo _pcaUpdateMethod;
+    private bool _pcaPollFailed;
+    private float _updateStartT;
+    private bool _camLagInit;
+    private float _camLagWindowStart;
+    private int _clN, _clNaN, _clFireN, _clFrames, _clIntervalN;
+    private int[] _clPoint = new int[3];
+    private double _clLagSum, _clPhaseSum, _clFireSum, _clBlitSum, _clIntervalSum;
+    private float _clLagMin = float.MaxValue, _clLagMax, _clPhaseMax, _clFireMax, _clFrameMsSum;
+    private long _clLastNoticeTicks;
+
+    private void InitCamLag()
+    {
+        _camLagInit = true;
+        _camLagWindowStart = Time.realtimeSinceStartup;
+        try
+        {
+            string f = Path.Combine(Application.persistentDataPath, "camlag_mode.txt");
+            if (File.Exists(f))
+            {
+                string t = File.ReadAllText(f).Trim().ToLowerInvariant();
+                if (t == "ab") { _camLagCycle = true; _camLagMode = 0; }
+                else if (int.TryParse(t, out int m)) _camLagMode = Mathf.Clamp(m, 0, 2);
+            }
+        }
+        catch (Exception e) { Debug.LogWarning($"[CamLag] mode file: {e.Message}"); }
+        _pcaUpdateMethod = typeof(PassthroughCameraAccess).GetMethod("Update",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        if (_pcaUpdateMethod == null) { _pcaPollFailed = true; Debug.LogWarning("[CamLag] PassthroughCameraAccess.Update not found; extra polls disabled."); }
+        Application.onBeforeRender += OnBeforeRenderPoll;
+        Debug.Log($"[CamLag] init mode={_camLagMode} cycle={_camLagCycle}");
+    }
+
+    private void OnDisable()
+    {
+        if (_camLagInit) { Application.onBeforeRender -= OnBeforeRenderPoll; _camLagInit = false; }
+    }
+
+    private void LateUpdate()
+    {
+        if (_permissionDenied || !_initialized) return;
+        if (!_camLagInit) InitCamLag();
+        _clFrameMsSum += Time.unscaledDeltaTime * 1000f; _clFrames++;
+        if (_camLagMode >= 1) PollExtra(1);
+        TickCamLag();
+    }
+
+    private void OnBeforeRenderPoll()
+    {
+        if (_camLagMode >= 2) PollExtra(2);
+    }
+
+    private void PollExtra(int point)
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        if (_pcaPollFailed || _passthroughCamera == null || !_passthroughCamera.enabled) return;
+        if (_passthroughCamera.IsUpdatedThisFrame) return; // this frame already delivered one
+        try { _pcaUpdateMethod.Invoke(_passthroughCamera, null); }
+        catch (Exception e) { _pcaPollFailed = true; Debug.LogWarning($"[CamLag] extra poll failed: {e.Message}"); return; }
+        if (_passthroughCamera.IsUpdatedThisFrame) ProcessPassthroughFrame(point);
+#endif
+    }
+
+    private void RecordCamLag(int point, float lagMs, float phaseSec)
+    {
+        _clN++;
+        _clPoint[point]++;
+        float phase = Mathf.Max(0f, phaseSec * 1000f);
+        _clPhaseSum += phase; _clPhaseMax = Mathf.Max(_clPhaseMax, phase);
+        if (float.IsNaN(lagMs)) _clNaN++;
+        else { _clLagSum += lagMs; _clLagMin = Mathf.Min(_clLagMin, lagMs); _clLagMax = Mathf.Max(_clLagMax, lagMs); }
+        long now = Stopwatch.GetTimestamp();
+        if (_clLastNoticeTicks != 0) { _clIntervalSum += (now - _clLastNoticeTicks) * 1000.0 / Stopwatch.Frequency; _clIntervalN++; }
+        _clLastNoticeTicks = now;
+    }
+
+    private void RecordCamLagFire(float prepMs, float fireMs)
+    {
+        _clFireN++; _clBlitSum += prepMs; _clFireSum += fireMs; _clFireMax = Mathf.Max(_clFireMax, fireMs);
+    }
+
+    private void TickCamLag()
+    {
+        float now = Time.realtimeSinceStartup;
+        float span = now - _camLagWindowStart;
+        if (span < 5f) return;
+        int ok = Mathf.Max(_clN - _clNaN, 1);
+        int fn = Mathf.Max(_clFireN, 1);
+        Debug.Log($"[CamLag] mode={_camLagMode} {span:F1}s cam={_clN / span:F1}fps app={_clFrames / span:F1}fps " +
+            $"frameMs avg={_clFrameMsSum / Mathf.Max(_clFrames, 1):F1} | " +
+            $"lag@notice avg={_clLagSum / ok:F1} min={(_clLagMin == float.MaxValue ? 0f : _clLagMin):F1} max={_clLagMax:F1}ms (nan={_clNaN}) | " +
+            $"noticedAt update={_clPoint[0]} late={_clPoint[1]} beforeRender={_clPoint[2]} " +
+            $"phaseInFrame avg={_clPhaseSum / Mathf.Max(_clN, 1):F1} max={_clPhaseMax:F1}ms | " +
+            $"notice->fire avg={_clBlitSum / fn:F1}ms fireEvent(dispatch) avg={_clFireSum / fn:F1} max={_clFireMax:F1}ms | " +
+            $"interval avg={_clIntervalSum / Mathf.Max(_clIntervalN, 1):F1}ms");
+        _clN = _clNaN = _clFireN = _clFrames = _clIntervalN = 0;
+        _clPoint = new int[3];
+        _clLagSum = _clPhaseSum = _clFireSum = _clBlitSum = _clIntervalSum = 0; _clFrameMsSum = 0;
+        _clLagMin = float.MaxValue; _clLagMax = _clPhaseMax = _clFireMax = 0;
+        _camLagWindowStart = now;
+        if (_camLagCycle) _camLagMode = (_camLagMode + 1) % 3;
     }
 
     // ── Passthrough Camera Access (Meta MRUK) ───────────────────
@@ -268,8 +469,18 @@ public class CameraFrameProvider : MonoBehaviour
         }
 
         if (!_passthroughCamera.IsUpdatedThisFrame) return;
+        ProcessPassthroughFrame(0);
+    }
 
+    // point: 0 = Update, 1 = LateUpdate, 2 = onBeforeRender (see CamLag section).
+    private void ProcessPassthroughFrame(int point)
+    {
+        long procStart = Stopwatch.GetTimestamp();
         FrameTimestamp = Time.realtimeSinceStartup;
+        var captured = _passthroughCamera.Timestamp;
+        double lagMs = captured != default ? (DateTime.UtcNow - captured).TotalMilliseconds : double.NaN;
+        LastCameraLagMs = lagMs >= 0.0 && lagMs <= 1000.0 ? (float)lagMs : float.NaN;
+        RecordCamLag(point, LastCameraLagMs, FrameTimestamp - _updateStartT);
 
         // ── Per-frame camera pose (Mirrors Meta sample pattern:
         //     CameraToWorldManager calls GetCameraPose() every frame) ──
@@ -279,6 +490,7 @@ public class CameraFrameProvider : MonoBehaviour
         // so GetCameraToWorldMatrix() can apply it when recomposing.
         var camPose = _passthroughCamera.GetCameraPose();
         _lensRotation = camPose.rotation;
+        _primaryTimestamp = captured;
 
         // ── Primary path: GPU texture (avoids GetColors() format quirks) ──
         // Quest 3 passthrough cameras may return GetColors() with 3× the
@@ -307,7 +519,11 @@ public class CameraFrameProvider : MonoBehaviour
                 _loggedFirstFrame = true;
             }
 
-            FireFrameEvent(_gpuFrameRT);
+            long fireStart = Stopwatch.GetTimestamp();
+            FireFrameEvent(_gpuFrameRT, "passthrough_gpu", captured);
+            RecordCamLagFire(
+                (fireStart - procStart) * 1000f / Stopwatch.Frequency,
+                (Stopwatch.GetTimestamp() - fireStart) * 1000f / Stopwatch.Frequency);
             return;
         }
 
@@ -357,8 +573,127 @@ public class CameraFrameProvider : MonoBehaviour
         _frameTex.SetPixels32(_frameColorBuffer);
         _frameTex.Apply();
         BlitToFrameRT(_frameTex);
-        FireFrameEvent(_gpuFrameRT);
+        FireFrameEvent(_gpuFrameRT, "passthrough_cpu", captured);
 #endif
+    }
+
+    // ── Direct camera mode (camdirect 3): MRUK's camera is off; calibration comes from the cache ──
+
+    /// <summary>Camdirect mode 3 calibration (cached MRUK intrinsics + lens offset), loaded once.</summary>
+    public CamDirectCalib.Data DirectCalib { get; private set; }
+
+    private void InitDirectMode()
+    {
+        DirectCalib = CamDirectCalib.Load();
+        Intrinsics = DirectCalib.SensorIntrinsics;
+        headToCameraOffset = DirectCalib.LensPosition;
+        _intrinsicsPublished = true;
+        var sc = ScaleIntrinsicsToFrame(Intrinsics, trackingWidth, trackingHeight);
+        Debug.Log($"[CameraFrameProvider] camdirect mode 3: MRUK camera off; intrinsics from " +
+            $"{(DirectCalib.FromFile ? "camdirect_calib.json" : "FALLBACK constants")}: sensor {Intrinsics.width}x{Intrinsics.height} " +
+            $"fx={Intrinsics.fx:F1} -> frame {sc.width}x{sc.height} fx={sc.fx:F1} fy={sc.fy:F1} cx={sc.cx:F1} cy={sc.cy:F1}");
+    }
+
+    /// <summary>Intrinsics mapped to a delivered frame size (centre crop of the sensor, as MRUK).</summary>
+    public CameraIntrinsics ScaledIntrinsics(int frameW, int frameH) => ScaleIntrinsicsToFrame(Intrinsics, frameW, frameH);
+
+    /// <summary>Direct mode: a result consumed by the detector reports the real camera lag / frame time so the
+    /// session logs and VisionLagRecorder keep their meaning.</summary>
+    public void ReportDirectFrame(float cameraLagMs, float frameTimestamp)
+    {
+        LastCameraLagMs = cameraLagMs;
+        FrameTimestamp = frameTimestamp;
+        IsStreaming = true;
+    }
+
+    /// <summary>
+    /// Open or close the second passthrough camera. Called by the detector when a capture
+    /// session starts/stops with stereo pairs enabled; a no-op off-device.
+    /// </summary>
+    public void SetSecondaryCameraActive(bool active)
+    {
+        if (CamDirect.Direct) return;   // the camera is single-client; capture is disabled in direct mode
+        // Compiled everywhere (so Editor builds catch errors), active only on device:
+        // the Editor has no passthrough cameras and simulates frames instead.
+        if (Application.isEditor) return;
+        if (active && !allowSecondaryCamera) return;
+        if (!active)
+        {
+            if (_secondary != null) _secondary.enabled = false;
+            return;
+        }
+        if (_passthroughCamera == null || !_initialized) return;
+        if (_secondary == null)
+        {
+            // Configured while inactive so the camera never starts with default settings.
+            var go = new GameObject("Secondary Passthrough Camera");
+            go.SetActive(false);
+            go.transform.SetParent(transform, false);
+            _secondary = go.AddComponent<PassthroughCameraAccess>();
+            _secondary.RequestedResolution = new Vector2Int(trackingWidth, trackingHeight);
+            _secondary.MaxFramerate = requestedFPS;
+            _secondary.CameraPosition = _passthroughCamera.CameraPosition == PassthroughCameraAccess.CameraPositionType.Right
+                ? PassthroughCameraAccess.CameraPositionType.Left
+                : PassthroughCameraAccess.CameraPositionType.Right;
+            go.SetActive(true);
+            Debug.Log($"[CameraFrameProvider] Secondary passthrough camera opened ({_secondary.CameraPosition}).");
+        }
+        _secondary.enabled = true;
+    }
+
+    private void UpdateSecondaryFrame()
+    {
+        if (_secondary == null || !_secondary.enabled || !_secondary.IsPlaying
+            || !_secondary.IsUpdatedThisFrame) return;
+        var tex = _secondary.GetTexture();
+        if (tex == null) return;
+
+        if (_secondaryRT == null || _secondaryRT.width != tex.width || _secondaryRT.height != tex.height)
+        {
+            if (_secondaryRT != null) { _secondaryRT.Release(); Destroy(_secondaryRT); }
+            _secondaryRT = new RenderTexture(tex.width, tex.height, 0, RenderTextureFormat.ARGB32)
+            {
+                name = "SecondaryCameraFrameRT",
+                wrapMode = TextureWrapMode.Clamp,
+            };
+            _secondaryRT.Create();
+        }
+        Graphics.Blit(tex, _secondaryRT);
+        _secondaryTimestamp = _secondary.Timestamp;
+        _secondaryFrameCount++;
+
+        if (SecondaryIntrinsics.width != tex.width || SecondaryIntrinsics.height != tex.height)
+        {
+            var si = _secondary.Intrinsics;
+            var sensor = new CameraIntrinsics
+            {
+                fx = si.FocalLength.x, fy = si.FocalLength.y,
+                cx = si.PrincipalPoint.x, cy = si.PrincipalPoint.y,
+                width = si.SensorResolution.x, height = si.SensorResolution.y,
+            };
+            SecondaryIntrinsics = ScaleIntrinsicsToFrame(sensor, tex.width, tex.height);
+        }
+
+        // Lens-to-lens transform: only from image pairs captured together, so head
+        // motion between the two poses cannot leak into what must be a rigid offset.
+        if (_relSamples < MaxRelSamples && _passthroughCamera != null && _passthroughCamera.IsPlaying
+            && Math.Abs((_secondaryTimestamp - _passthroughCamera.Timestamp).TotalMilliseconds) <= MaxRelSampleSkewMs)
+        {
+            Pose p = _passthroughCamera.GetCameraPose();
+            Pose sPose = _secondary.GetCameraPose();
+            Quaternion inv = Quaternion.Inverse(p.rotation);
+            Vector3 relPos = inv * (sPose.position - p.position);
+            Quaternion relRot = inv * sPose.rotation;
+            if (_relSamples == 0) _relRotFirst = relRot;
+            if (Quaternion.Dot(relRot, _relRotFirst) < 0f)
+                relRot = new Quaternion(-relRot.x, -relRot.y, -relRot.z, -relRot.w);
+            _relPosSum += relPos;
+            _relRotSum += new Vector4(relRot.x, relRot.y, relRot.z, relRot.w);
+            _relSamples++;
+            if (_relSamples == MinRelSamples)
+                Debug.Log($"[CameraFrameProvider] Stereo extrinsic ready: baseline {StereoBaselineM * 100f:F2} cm, " +
+                    $"secondary={_secondary.CameraPosition}, offset {SecondaryTimeOffsetMs:F1} ms.");
+        }
     }
 
     private void PublishPassthroughIntrinsics()
@@ -397,6 +732,9 @@ public class CameraFrameProvider : MonoBehaviour
             headLocalOffset = camPose.position; // fallback (no head transform available)
         }
         headToCameraOffset = headLocalOffset;
+
+        // Cache what camdirect mode 3 needs from MRUK (it runs with MRUK's camera disabled).
+        CamDirectCalib.Save(Intrinsics, intrin.LensOffset);
 
         Debug.Log($"[CameraFrameProvider] Passthrough intrinsics: " +
             $"fx={intrin.FocalLength.x:F1} fy={intrin.FocalLength.y:F1} " +
@@ -654,8 +992,21 @@ public class CameraFrameProvider : MonoBehaviour
     /// then predicts head pose backward by passthroughLatency seconds to
     /// align the captured frame with the camera's position at capture time.
     /// </summary>
+#if UNITY_EDITOR
+    /// <summary>
+    /// Editor-only camera pose override. Without a headset the OVR head pose is identity and
+    /// the lens rotation is never set, so simulated frames always look straight ahead from a
+    /// fixed point. EditorCaptureRehearsal sets this to frame the arm; frames, labels and the
+    /// detector then all use the same pose. Never compiled into a player.
+    /// </summary>
+    public Matrix4x4? EditorCameraToWorldOverride { get; set; }
+#endif
+
     public Matrix4x4 GetCameraToWorldMatrix()
     {
+#if UNITY_EDITOR
+        if (EditorCameraToWorldOverride.HasValue) return EditorCameraToWorldOverride.Value;
+#endif
         // Use GetHeadPose() which prefers OVRPlugin.GetNodePoseStateImmediate()
         // for lowest latency (mirrors Meta sample: CameraToWorldManager).
         (Vector3 headPos, Quaternion headRot) = GetHeadPose();
@@ -783,7 +1134,7 @@ public class CameraFrameProvider : MonoBehaviour
 
     // ── Frame Event ─────────────────────────────────────────────
 
-    private void FireFrameEvent(RenderTexture frameRT)
+    private void FireFrameEvent(RenderTexture frameRT, string source, DateTime captureUtc)
     {
         IsStreaming = true;
 
@@ -806,9 +1157,21 @@ public class CameraFrameProvider : MonoBehaviour
             Intrinsics = _cachedScaledIntrinsics,
             Timestamp = FrameTimestamp,
             Width = fw,
-            Height = fh
+            Height = fh,
+            CaptureLagMs = LastCameraLagMs
         };
 
+        if (Tracking.HeadsetSessionLog.IsRecording)
+        {
+            var pos = data.CameraToWorld.GetColumn(3);
+            var rot = data.CameraToWorld.rotation;
+            var k = data.Intrinsics;
+            Tracking.HeadsetSessionLog.Record("camera_frames.csv",
+                "capture_utc,receive_realtime_s,app_frame,source,width,height,camera_x,camera_y,camera_z,camera_qx,camera_qy,camera_qz,camera_qw,fx,fy,cx,cy,hfov",
+                captureUtc == default ? "" : captureUtc.ToUniversalTime().ToString("o"), data.Timestamp,
+                Time.frameCount, source, fw, fh, pos.x, pos.y, pos.z, rot.x, rot.y, rot.z, rot.w,
+                k.fx, k.fy, k.cx, k.cy, k.hfov);
+        }
         OnNewFrame?.Invoke(data);
     }
 
@@ -906,7 +1269,7 @@ public class CameraFrameProvider : MonoBehaviour
 
         EnsureGPUFrameRT();
         BlitToFrameRT(_editorPlaceholder);
-        FireFrameEvent(_gpuFrameRT);
+        FireFrameEvent(_gpuFrameRT, "editor_placeholder", default);
     }
 #endif
 }
@@ -953,4 +1316,6 @@ public struct CameraFrameData
     public float Timestamp;
     public int Width;
     public int Height;
+    /// <summary>Sensor capture to Timestamp (ms) when known; NaN or 0 = unknown. Used for the c2r perf field.</summary>
+    public float CaptureLagMs;
 }

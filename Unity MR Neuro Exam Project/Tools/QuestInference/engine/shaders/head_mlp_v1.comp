@@ -1,0 +1,64 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// presence = sigmoid(Wp[3,np] @ pres_in + bp) (np = 2*bottleneck+3, 259 for the teacher); features f[18]; MLP 18->64->64->2; angle = tanh*180; sigma.
+#include "head_common.glsl"
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) buffer Hd { float H[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Vw { float V[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Wt { float W[]; };
+layout(push_constant) uniform P {
+  int pw, pb, a0w, a0b, a1w, a1b, a2w, a2b;
+  float sa, sb, ascale, sscale, clipmin;
+  int np;
+} p;
+shared float f[18], h0[64], h1[64], pr[3], o[2];
+
+void main() {
+  int t = int(gl_LocalInvocationID.x);
+  if (t < 3) {
+    float acc = 0.0;
+    for (int i = 0; i < p.np; ++i) acc += W[p.pw + t * p.np + i] * H[PMEAN + i];
+    acc += W[p.pb + t];
+    H[PLOGIT + t] = acc;
+    float s = sigm(acc);
+    H[PRES + t] = s;
+    pr[t] = s;
+  }
+  barrier();
+  if (t == 0) {
+    float ax = H[KP + 0] - H[KP + 2], ay = H[KP + 1] - H[KP + 3];
+    float bx = H[KP + 4] - H[KP + 2], by = H[KP + 5] - H[KP + 3];
+    float na = sqrt(ax * ax + ay * ay), nb = sqrt(bx * bx + by * by);
+    float cs = (ax * bx + ay * by) / max(na * nb, p.clipmin);
+    f[0] = ax; f[1] = ay; f[2] = bx; f[3] = by; f[4] = na; f[5] = nb; f[6] = cs;
+    f[7] = pr[0]; f[8] = pr[1]; f[9] = pr[2];
+    for (int i = 0; i < 8; ++i) f[10 + i] = V[i];
+    for (int i = 0; i < 18; ++i) H[ANGIN + i] = f[i];
+  }
+  barrier();
+  {
+    float acc = 0.0;
+    for (int i = 0; i < 18; ++i) acc += W[p.a0w + t * 18 + i] * f[i];
+    acc = max(acc + W[p.a0b + t], 0.0);
+    h0[t] = acc; H[H0 + t] = acc;
+  }
+  barrier();
+  {
+    float acc = 0.0;
+    for (int i = 0; i < 64; ++i) acc += W[p.a1w + t * 64 + i] * h0[i];
+    acc = max(acc + W[p.a1b + t], 0.0);
+    h1[t] = acc; H[H1 + t] = acc;
+  }
+  barrier();
+  if (t < 2) {
+    float acc = 0.0;
+    for (int i = 0; i < 64; ++i) acc += W[p.a2w + t * 64 + i] * h1[i];
+    acc += W[p.a2b + t];
+    o[t] = acc; H[AOUT + t] = acc;
+  }
+  barrier();
+  if (t == 0) {
+    H[ANG] = tanh(clamp(o[0], -15.0, 15.0)) * p.ascale;
+    H[SIG] = exp(sigm(o[1]) * p.sa + p.sb) * p.sscale;
+  }
+}

@@ -1,0 +1,195 @@
+{
+  "onnx": "exports/ft_016_epoch1/model.onnx",
+  "onnx_sha256": "08fd5c106023dfbe31ff399f0a4e40f7975c630c5ec6b0a9fbb09fa582b9dee3",
+  "weights": "exports/ft_016_epoch1/fine_tuned.pth",
+  "weights_sha256": "4c86cf78d06236bab9ed1b1dd90a102968cc80d95824075b4bd61c8137ce1382",
+  "reference_onnx": "handover/quest3-student-training/teacher.onnx",
+  "reference_onnx_sha256": "08fd5c106023dfbe31ff399f0a4e40f7975c630c5ec6b0a9fbb09fa582b9dee3",
+  "signature": {
+    "inputs": [
+      {
+        "name": "image",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          3,
+          192,
+          192
+        ]
+      },
+      {
+        "name": "view",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          8
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "heatmaps",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          3,
+          48,
+          48
+        ]
+      },
+      {
+        "name": "angle_degrees",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          1
+        ]
+      },
+      {
+        "name": "keypoints_norm",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          "dyn",
+          "dyn"
+        ]
+      },
+      {
+        "name": "presence",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          3
+        ]
+      },
+      {
+        "name": "angle_sigma_degrees",
+        "elem_type": 1,
+        "dims": [
+          "dyn",
+          1
+        ]
+      }
+    ],
+    "opset": [
+      17
+    ],
+    "ops": [
+      "Add",
+      "Clip",
+      "Concat",
+      "Constant",
+      "Conv",
+      "ConvTranspose",
+      "Div",
+      "Exp",
+      "Gather",
+      "Gemm",
+      "MatMul",
+      "MaxPool",
+      "Mul",
+      "ReduceL2",
+      "ReduceMax",
+      "ReduceMean",
+      "ReduceSum",
+      "Relu",
+      "Reshape",
+      "Shape",
+      "Sigmoid",
+      "Slice",
+      "Softmax",
+      "Sub",
+      "Tanh",
+      "Unsqueeze"
+    ]
+  },
+  "reference_signature_equal": true,
+  "widths": null,
+  "gmac_batch1": 1.961981961,
+  "layer_params": 787441,
+  "all_float_initializer_elems": 787442,
+  "n_inputs": 32,
+  "inputs": [
+    "real_val:real_20261018_172729_00147",
+    "real_val:real_20261018_172729_00160",
+    "real_val:real_20261018_172729_00522",
+    "real_val:real_20261018_172729_00537",
+    "real_val:real_20261018_172729_00560",
+    "real_val:real_20261018_172729_00790",
+    "real_val:real_20261018_172729_00828",
+    "real_val:real_20261018_172729_01345",
+    "real_val:real_20261018_172729_01372",
+    "real_val:real_20261018_172729_01752",
+    "real_val:real_20261018_172729_01769",
+    "real_val:real_20261018_172729_01788",
+    "real_val:real_20261018_172729_01803",
+    "real_val:real_20261018_172729_02238",
+    "real_val:real_20261018_172729_02265",
+    "real_val:real_20261018_172729_02282",
+    "real_val:real_20261018_172729_02589",
+    "real_val:real_20261018_172729_02602",
+    "real_val:real_20261018_172729_02619",
+    "real_val:real_20261018_172729_02655",
+    "real_val:real_20261018_172729_02746",
+    "real_val:real_20261018_172729_02772",
+    "real_val:real_20261018_172729_02796",
+    "real_val:real_20261018_172729_02820",
+    "synth_val:part_0006_634869",
+    "synth_val:part_0003_393030",
+    "synth_val:part_0008_869730",
+    "synth_val:part_0008_881036",
+    "synth_val:part_0007_779686",
+    "synth_val:part_0009_971893",
+    "synth_val:part_0003_317363",
+    "synth_val:part_0006_690819"
+  ],
+  "tolerances": {
+    "heatmaps": 0.001,
+    "angle_degrees": 0.05,
+    "keypoints_norm": 0.001,
+    "presence": 0.001,
+    "angle_sigma_degrees": 0.05
+  },
+  "max_abs_diff_onnx_vs_torch": {
+    "heatmaps": 2.5331974029541016e-06,
+    "angle_degrees": 9.5367431640625e-05,
+    "keypoints_norm": 2.9206275939941406e-06,
+    "presence": 1.6689300537109375e-06,
+    "angle_sigma_degrees": 0.00010013580322265625
+  },
+  "max_abs_diff_reference_onnx_vs_torch": {
+    "heatmaps": 2.5331974029541016e-06,
+    "angle_degrees": 9.5367431640625e-05,
+    "keypoints_norm": 2.9206275939941406e-06,
+    "presence": 1.6689300537109375e-06,
+    "angle_sigma_degrees": 0.00010013580322265625
+  },
+  "output_ranges": {
+    "heatmaps": [
+      0.0,
+      0.9424104690551758
+    ],
+    "angle_degrees": [
+      -138.30694580078125,
+      3.220728635787964
+    ],
+    "keypoints_norm": [
+      -0.9378663301467896,
+      0.9981409907341003
+    ],
+    "presence": [
+      2.0891427993774414e-05,
+      0.9999990463256836
+    ],
+    "angle_sigma_degrees": [
+      2.4513332843780518,
+      20.470985412597656
+    ]
+  },
+  "ort_version": "1.28.0",
+  "torch_version": "2.6.0+cu124",
+  "failures": [],
+  "passed": true,
+  "reference_outputs_npz": "/scratch/anonuser/RobotKeypointTraining/analysis/student_prep/teacher_ref_outputs.npz",
+  "reference_outputs_npz_sha256": "997400bd9a4ba70bd2b03e8d4298e1ce9ad2ff8f2b9603a8473d1ddd2d0b041f"
+}

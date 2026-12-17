@@ -53,21 +53,31 @@ public class SplatOffsetCalibrationUIManager : MonoBehaviour
     private TelemetrySplatAvatarController _telemetryController;
     private bool _isUpdating;
 
-    void Start()
+    // A coroutine Start that yields one frame: the controllers load their saved PlayerPrefs
+    // offsets in their own Start(), and Start order across objects is undefined. Reading
+    // them first showed every slider at 0 after a restart, and since OnSliderChanged writes
+    // ALL sliders back, the first nudge silently wiped the saved scale/offsets (and Save
+    // then persisted the zeros).
+    System.Collections.IEnumerator Start()
     {
+        AdaptiveUi.FitButtonLabels(transform);
+        AdaptiveUi.FitSliderRows(transform);
+
+        yield return null;
+
         if (targetController == null)
         {
             // These panels are named Arm and Forearm in the runtime scene. Resolve
             // the matching controller so a lost serialized reference does not leave
             // the calibration panel non-functional in a player build.
             targetController = name.IndexOf("Forearm", System.StringComparison.OrdinalIgnoreCase) >= 0
-                ? FindFirstObjectByType<TelemetrySplatAvatarController>()
+                ? TelemetrySplatAvatarController.Active
                 : FindFirstObjectByType<SplatArmOffsetController>();
 
             if (targetController == null)
             {
                 Debug.LogError($"[SplatOffsetCalib] No compatible target controller found for {name}!");
-                return;
+                yield break;
             }
 
             Debug.Log($"[SplatOffsetCalib] Auto-connected {name} to {targetController.name}.");
@@ -77,7 +87,7 @@ public class SplatOffsetCalibrationUIManager : MonoBehaviour
         if (_controller == null)
         {
             Debug.LogError($"[SplatOffsetCalib] Target controller on {name} does not implement ISplatOffsetController!");
-            return;
+            yield break;
         }
         _scalableController = targetController as IScalableSplatOffsetController;
         _telemetryController = targetController as TelemetrySplatAvatarController;
@@ -233,6 +243,25 @@ public class SplatOffsetCalibrationUIManager : MonoBehaviour
     {
         if (label != null)
             label.text = string.Format(format, value);
+    }
+
+    /// <summary>
+    /// Moves the sliders to the controller's current offsets without writing them back,
+    /// for code that changes the offsets directly (ArmLandmarkAligner).
+    /// </summary>
+    public void SyncSlidersFromController()
+    {
+        if (_controller == null) return;
+        _isUpdating = true;
+        if (_sliderPosX) _sliderPosX.value = _controller.PositionOffset.x;
+        if (_sliderPosY) _sliderPosY.value = _controller.PositionOffset.y;
+        if (_sliderPosZ) _sliderPosZ.value = _controller.PositionOffset.z;
+        if (_sliderRotX) _sliderRotX.value = _controller.RotationOffset.x;
+        if (_sliderRotY) _sliderRotY.value = _controller.RotationOffset.y;
+        if (_sliderRotZ) _sliderRotZ.value = _controller.RotationOffset.z;
+        if (_scalableController != null && _sliderScale) _sliderScale.value = _scalableController.ScaleOffset;
+        _isUpdating = false;
+        RefreshLabels();
     }
 
     public void SaveCalibration()

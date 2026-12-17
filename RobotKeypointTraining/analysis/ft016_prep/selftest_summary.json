@@ -1,0 +1,24 @@
+{
+  "checks": 37,
+  "passed": 37,
+  "failed": [],
+  "crashes": [
+    "test_datasets"
+  ],
+  "v003_labels_empty": true,
+  "arc_miss_rate": null,
+  "arc_miss_by_session": {
+    "session_20261018_172633": {
+      "miss": 0,
+      "runtime_crop_none": 0,
+      "n": 131
+    },
+    "session_20261018_172729": {
+      "miss": 0,
+      "runtime_crop_none": 0,
+      "n": 1674
+    }
+  },
+  "problems": [],
+  "acceptable": true
+}

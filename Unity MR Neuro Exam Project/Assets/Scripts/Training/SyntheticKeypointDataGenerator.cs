@@ -78,10 +78,17 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
 
     [Tooltip("Use the recorded Quest capture projection instead of the scene camera defaults.")]
     public bool useQuestCaptureProjection = true;
-    [Tooltip("Quest capture vertical FOV derived from fy=649.2075 at 960 px.")]
-    public float questVerticalFovDeg = 72.9557f;
-    [Tooltip("The recorded passthrough intrinsics have equal normalized fx and fy, so the projection aspect is 1 even though the stored frame is 4:3.")]
-    public float questProjectionAspect = 1f;
+    // Corrected 2026-10-19: the old 72.9557 deg / aspect 1 came from the pre-2026-08-19
+    // anisotropic-squash intrinsics (fy = 649.2). With aspect 1 Unity renders fx = 865.5
+    // but fy = 649.2, so every synthetic frame was ~25% vertically compressed relative to
+    // the device, whose 1280x960 frame is an isotropic centre crop (fx = fy = 865.69, as
+    // recorded in every capture session.json). 2*atan(480/865.69) = 58.0142 deg with the
+    // frame's own 4:3 aspect gives fx = fy = 865.7. Aspect 4:3 also makes
+    // ComputeCameraPose's off-axis targeting (which assumes the frame aspect) correct.
+    [Tooltip("Quest capture vertical FOV: 2*atan(480/fy) with the device's fy = 865.69 px at 960 px.")]
+    public float questVerticalFovDeg = 58.0142f;
+    [Tooltip("Projection aspect = the 1280x960 frame's 4:3, so fx = fy (the device frame is an isotropic crop).")]
+    public float questProjectionAspect = 1.3333334f;
     [Tooltip("Distance range from the arm (meters). Close participant views are intentionally included.")]
     public Vector2 cameraDistance = new Vector2(0.35211188f, 0.52816784f);
     [Tooltip("Fraction of frames forced into the close-range band (cameraDistance.x .. " +
@@ -121,10 +128,22 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
     public bool replayEmpiricalSequence = false;
     [Tooltip("Use each empirical label's recorded crop rectangle instead of recomputing an arm-relative crop.")]
     public bool replayEmpiricalCrop = false;
+    public enum EmpiricalBaseConvention { Auto, None, Flip180X }
+    [Tooltip("Converts each replayed label's camera pose from the arm-base convention it was " +
+             "recorded in to this scene's. The forearm2 runtime recorded base_pose with a 180 deg X " +
+             "rotation (tip local +Y); the final_robot scene's base is identity (tip local -Y). " +
+             "Without the conversion every replayed camera lands rotated 180 deg about the hinge " +
+             "axis - the wrong side of the arm, upside down. Auto compares the label's kp_local tip " +
+             "with this scene's.")]
+    public EmpiricalBaseConvention empiricalBaseConvention = EmpiricalBaseConvention.Auto;
     [Range(0f, 1f)] public float empiricalPoseProbability = 1f;
     [Range(1, 10000)] public int maxEmpiricalSamples = 10000;
     [Range(0f, 0.03f)] public float empiricalTranslationJitterMeters = 0f;
     [Range(0f, 5f)] public float empiricalRotationJitterDeg = 0f;
+    [Tooltip("Apply each real label's forearm_rotation_offset to the hinge controller. That offset is a " +
+             "visual calibration of the splat model the label was captured with; leave off when the current " +
+             "models carry their own calibration.")]
+    public bool replayEmpiricalForearmOffset = false;
     [Header("Empirical Production Augmentation")]
     [Tooltip("Orbit each replayed real camera around the robot while preserving its relative look direction.")]
     public bool augmentEmpiricalCamera = true;
@@ -172,8 +191,21 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
     [Range(0f, 1f)] public float backgroundProbability = 1f;
 
     [Header("Output")]
-    [Tooltip("Root output directory (should be outside Assets/ to avoid Unity import).")]
-    public string outputRoot = @"D:\Unity\RobotKeypointTraining\data";
+    [Tooltip("Root output directory (should be outside Assets/ to avoid Unity import). " +
+             "Relative paths resolve against the RobotKeypointTraining checkout.")]
+    public string outputRoot = @"E:\RobotKeypointTraining\datasets\synthetic\v007";
+
+    [Tooltip("RobotKeypointTraining checkout that relative paths (and absolute paths from " +
+             "another machine, e.g. C:\\Users\\<someone>\\...\\RobotKeypointTraining\\...) " +
+             "resolve against. Empty = auto: env RKT_REPO_ROOT, then a RobotKeypointTraining " +
+             "folder next to this Unity project. Generation REFUSES to start when a path the " +
+             "settings need cannot be found, instead of silently falling back.")]
+    public string trainingRepoRoot = "";
+
+    [Header("Examiner hands")]
+    [Tooltip("Renders real hand meshes gripping/hovering at the forearm (2026-10-14). " +
+             "Null = no hands.")]
+    public SyntheticHandOccluders handOccluders;
 
     [Tooltip("All random streams are derived from this seed for repeatable batches.")]
     public int generationSeed = 20260815;
@@ -182,6 +214,14 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
     public bool writeGenerationManifest = true;
     [Tooltip("Number of frames to generate.")]
     public int totalFrames = 2000;
+    [Tooltip("Frames per part_NNNN output folder; 0 writes one flat images/labels/masks folder. " +
+             "The dataset drive is exFAT, where creating a file scans the whole folder: a flat " +
+             "1M-frame run fell from ~21 to ~4 frames/s by 200k frames. Merge parts into a flat " +
+             "dataset with RobotKeypointTraining/scripts/merge_dataset_parts.py.")]
+    public int framesPerPart = 10000;
+    [Tooltip("Added to every saved frame index (file names, frame_index, part number) so a " +
+             "continuation run never collides with an earlier dataset it will be merged with.")]
+    public int frameIndexOffset = 0;
     [Tooltip("Mirror horizontally. Set FALSE — training images MUST match un-mirrored runtime passthrough. Only enable if passthrough is mirrored.")]
     public bool mirrorHorizontally = false;
     [Tooltip("Flip vertically. On Direct3D (Windows), ReadPixels captures top-down; enable this to correct to bottom-up memory so labels and pixels share the same coordinate space. " +
@@ -280,6 +320,7 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
     private List<string> _realBgFiles = new List<string>();
     private List<Texture2D> _realBgTextures = new List<Texture2D>();
     private readonly List<EmpiricalPoseSample> _empiricalSamples = new List<EmpiricalPoseSample>();
+    private int _empiricalFlippedCount;
     private int _diagFrame = 0; // diagnostics counter for projection debugging
     private RenderTexture _renderRT;
     private Texture2D _captureTex;
@@ -348,6 +389,11 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
         public string empirical_label_folder;
         public float empirical_pose_probability;
         public int empirical_sample_limit;
+        public int frames_per_part;
+        public int frame_index_offset;
+        public string empirical_base_convention;
+        public int empirical_flipped_samples;
+        public bool replayed_empirical_forearm_offset;
         public bool empirical_camera_augmentation;
         public Vector2 empirical_azimuth_delta_deg;
         public Vector2 empirical_elevation_delta_deg;
@@ -379,13 +425,70 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
         public int max_pending_png_writes;
     }
 
+    private int _currentPartIndex = -1;
+    private string _currentPartDir;
+
+    /// <summary>
+    /// The folder holding images/labels/masks/qa for a saved frame: outputRoot itself in
+    /// the flat layout, otherwise outputRoot/part_NNNN. Subfolders are created once per part.
+    /// </summary>
+    private string FrameOutputDir(int frameIndex)
+    {
+        int part = framesPerPart > 0 ? frameIndex / framesPerPart : 0;
+        if (part == _currentPartIndex && _currentPartDir != null)
+            return _currentPartDir;
+
+        string dir = framesPerPart > 0
+            ? Path.Combine(outputRoot, $"part_{part:D4}")
+            : outputRoot;
+        Directory.CreateDirectory(Path.Combine(dir, "images"));
+        Directory.CreateDirectory(Path.Combine(dir, "labels"));
+        if (exportQaOverlay)
+            Directory.CreateDirectory(Path.Combine(dir, "qa"));
+        if (exportForegroundMask)
+            Directory.CreateDirectory(Path.Combine(dir, "masks"));
+        _currentPartIndex = part;
+        _currentPartDir = dir;
+        return dir;
+    }
+
+    /// <summary>outputRoot itself plus every part_* folder under it.</summary>
+    private List<string> OutputDirs()
+    {
+        var dirs = new List<string>();
+        if (string.IsNullOrEmpty(outputRoot) || !Directory.Exists(outputRoot))
+            return dirs;
+        dirs.Add(outputRoot);
+        dirs.AddRange(Directory.GetDirectories(outputRoot, "part_*", SearchOption.TopDirectoryOnly));
+        return dirs;
+    }
+
+    // Stops at the first entry; a full listing of a large exFAT folder is slow.
+    private static bool HasEntries(string dir)
+    {
+        if (!Directory.Exists(dir))
+            return false;
+        using (var entries = Directory.EnumerateFileSystemEntries(dir).GetEnumerator())
+            return entries.MoveNext();
+    }
+
+    private int CountOutputFiles(string kind, string pattern)
+    {
+        int count = 0;
+        foreach (string dir in OutputDirs())
+        {
+            string sub = Path.Combine(dir, kind);
+            if (Directory.Exists(sub))
+                count += Directory.GetFiles(sub, pattern).Length;
+        }
+        return count;
+    }
+
     private void WriteGenerationManifest(string state)
     {
         if (!writeGenerationManifest || string.IsNullOrEmpty(outputRoot)) return;
         try
         {
-            string imagesDir = Path.Combine(outputRoot, "images");
-            string labelsDir = Path.Combine(outputRoot, "labels");
             var manifest = new GenerationManifest
             {
                 state = state,
@@ -394,8 +497,8 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                 seed = generationSeed,
                 requested_frames = totalFrames,
                 processed_frame_slots = Mathf.Max(0, currentFrame - 1),
-                image_count = Directory.Exists(imagesDir) ? Directory.GetFiles(imagesDir, "*.png").Length : 0,
-                label_count = Directory.Exists(labelsDir) ? Directory.GetFiles(labelsDir, "*.json").Length : 0,
+                image_count = CountOutputFiles("images", "*.png"),
+                label_count = CountOutputFiles("labels", "*.json"),
                 render_resolution = renderResolution,
                 crop_resolution = cropOutputSize,
                 quest_projection = useQuestCaptureProjection,
@@ -404,6 +507,11 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                 empirical_label_folder = empiricalLabelFolder,
                 empirical_pose_probability = empiricalPoseProbability,
                 empirical_sample_limit = maxEmpiricalSamples,
+                frames_per_part = framesPerPart,
+                frame_index_offset = frameIndexOffset,
+                empirical_base_convention = empiricalBaseConvention.ToString(),
+                empirical_flipped_samples = _empiricalFlippedCount,
+                replayed_empirical_forearm_offset = replayEmpiricalForearmOffset,
                 empirical_camera_augmentation = augmentEmpiricalCamera,
                 empirical_azimuth_delta_deg = empiricalAzimuthDeltaDeg,
                 empirical_elevation_delta_deg = empiricalElevationDeltaDeg,
@@ -421,8 +529,7 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                 real_background_folder = realBackgroundFolder,
                 real_background_probability = realBackgroundProbability,
                 foreground_masks = exportForegroundMask,
-                foreground_mask_count = Directory.Exists(Path.Combine(outputRoot, "masks"))
-                    ? Directory.GetFiles(Path.Combine(outputRoot, "masks"), "*.png").Length : 0,
+                foreground_mask_count = CountOutputFiles("masks", "*.png"),
                 vertical_flip = flipVertically,
                 alpha_demoted_keypoints = _alphaDemotedCount,
                 zero_visible_drops = _zeroVisibleDropCount,
@@ -446,10 +553,21 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
     }
 
     // Async IO queue (Phase 1)
-    private ConcurrentQueue<(byte[] pngData, string path)> _writeQueue;
-    private Task _writeWorker;
+    // A write job is finished bytes, or raw RGBA32 pixels a writer thread encodes to PNG.
+    private sealed class WriteJob
+    {
+        public string path;
+        public byte[] data;
+        public bool encodePng;
+        public int width, height;
+    }
+    private const int WriterThreadCount = 3;
+    private ConcurrentQueue<WriteJob> _writeQueue;
+    private Task[] _writeWorkers;
     private volatile bool _writeWorkerRunning;
     private volatile string _writeWorkerError;
+    private readonly ConcurrentBag<byte[]> _rawPixelPool = new ConcurrentBag<byte[]>();
+    private bool? _offThreadPngMatches; // decided by the first EnqueuePng of a run
 
     // Stored camera state for restoration
     private Vector3 _storedCameraPos;
@@ -472,6 +590,55 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
 
     public int CurrentFrame => currentFrame;
     public bool IsGenerating => isGenerating;
+    /// <summary>Wall-clock start of the current or last run; the window derives elapsed time and average rate from it.</summary>
+    public DateTime GenerationStartedUtc { get; private set; }
+
+    // ── Per-stage timing ────────────────────────────────────────
+    // Lap marks split each frame slot into stages so the bottleneck is measured, not
+    // guessed. EngineFrame is everything between yielding and resuming: Unity's player
+    // loop, the splat render submission and, in the Editor, its own UI/Scene view work.
+    [Tooltip("Log a per-stage timing breakdown every N frame slots (0 = off).")]
+    public int timingReportInterval = 1000;
+    public string LastTimingReport { get; private set; } = "";
+
+    private enum TimingStage { PoseSetup, EngineFrame, Project, AlphaReadback, CompositeReadback, Photometric, EncodeSave, WriterWait, Other, Count }
+    private readonly double[] _stageMs = new double[(int)TimingStage.Count];
+    private long _lapTimestamp;
+    private int _timedSlots;
+
+    private void ResetTiming()
+    {
+        Array.Clear(_stageMs, 0, _stageMs.Length);
+        _timedSlots = 0;
+        _lapTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+    }
+
+    private void Lap(TimingStage stage)
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        _stageMs[(int)stage] += (now - _lapTimestamp) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        _lapTimestamp = now;
+    }
+
+    private void CountTimedSlot()
+    {
+        _timedSlots++;
+        if (timingReportInterval <= 0 || _timedSlots < timingReportInterval)
+            return;
+
+        double total = 0;
+        foreach (double ms in _stageMs) total += ms;
+        var report = new System.Text.StringBuilder();
+        report.Append($"{_timedSlots * 1000.0 / total:F1} slots/s, {total / _timedSlots:F1} ms/slot");
+        for (int i = 0; i < (int)TimingStage.Count; i++)
+        {
+            double perSlot = _stageMs[i] / _timedSlots;
+            report.Append($"\n  {(TimingStage)i,-18} {perSlot,6:F2} ms  {100.0 * _stageMs[i] / total,4:F0}%");
+        }
+        LastTimingReport = report.ToString();
+        Debug.Log($"[DataGen] Timing over {_timedSlots} slots: {LastTimingReport}");
+        ResetTiming();
+    }
     public event Action<int, int> OnProgress; // (current, total)
 
     /// <summary>
@@ -487,7 +654,7 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
     /// </summary>
     public void ApplyReferenceBank100kPreset()
     {
-        empiricalLabelFolder = @"D:\Unity\RobotKeypointTraining\datasets\real\v002\labels";
+        empiricalLabelFolder = "datasets/real/v002/labels";
         empiricalPoseStems = "";
         replayEmpiricalSequence = false;
         replayEmpiricalCrop = false;
@@ -506,13 +673,13 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
         referenceRelightingStrength = 0f;
         referenceChromaStrength = 0f;
 
-        backgroundFolder = @"D:\Unity\RobotKeypointTraining\datasets\synthetic\synthetic-v001\backgrounds";
+        backgroundFolder = "datasets/synthetic/synthetic-v001/backgrounds";
         backgroundProbability = 1f;
         realBackgroundFolder = "";
         realBackgroundProbability = 0f;
         useFixedSolidBackground = false;
 
-        outputRoot = @"D:\Unity\RobotKeypointTraining\datasets\synthetic\synthetic-v002-100k-raw";
+        outputRoot = "datasets/synthetic/synthetic-v002-100k-raw";
         generationSeed = 20260816;
         requireEmptyOutput = true;
         writeGenerationManifest = true;
@@ -527,8 +694,8 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
         outputResolution = new Vector2Int(192, 192);
         cropOutputSize = new Vector2Int(192, 192);
         useQuestCaptureProjection = true;
-        questVerticalFovDeg = 72.9557f;
-        questProjectionAspect = 1f;
+        questVerticalFovDeg = 58.0142f;
+        questProjectionAspect = 1.3333334f;
         cameraDistance = new Vector2(0.35211188f, 0.52816784f);
         cameraElevation = new Vector2(40.50097f, 60.75146f);
         cameraAzimuth = new Vector2(10.88683f, 16.33025f);
@@ -634,7 +801,7 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
         // pose groups per batch, which the group-wise val split depends on.
         empiricalPoseProbability = 0.6f;
 
-        outputRoot = @"D:\Unity\RobotKeypointTraining\datasets\synthetic\synthetic-v004-wide-raw";
+        outputRoot = @"E:\RobotKeypointTraining\datasets\synthetic\v007";
         generationSeed = 20260826;
     }
 
@@ -854,10 +1021,29 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
         Debug.Log($"[DataGen] Loaded {_realBgTextures.Count} real background textures from '{realBackgroundFolder}'.");
     }
 
+    /// <summary>True when the label's arm-base convention is 180 deg about X from this scene's
+    /// (detected from the forearm_tip local Y sign, which the two scans have opposite).</summary>
+    private bool ResolveEmpiricalFlip(FrameLabel label)
+    {
+        if (empiricalBaseConvention == EmpiricalBaseConvention.None) return false;
+        if (empiricalBaseConvention == EmpiricalBaseConvention.Flip180X) return true;
+        float labelTipY = float.NaN, sceneTipY = float.NaN;
+        if (label.kp_local != null)
+            foreach (var kp in label.kp_local)
+                if (kp != null && kp.name == "forearm_tip") labelTipY = kp.local_position.y;
+        var solverKps = sparseSolver != null ? sparseSolver.GetKeypoints() : null;
+        if (solverKps != null)
+            foreach (var kp in solverKps)
+                if (kp.name.Contains("forearm_tip") || kp.name.Contains("forearm_end")) sceneTipY = kp.localPosition.y;
+        if (float.IsNaN(labelTipY) || float.IsNaN(sceneTipY)) return false;
+        return Mathf.Sign(labelTipY) != Mathf.Sign(sceneTipY);
+    }
+
     /// <summary>Loads a bounded, deterministic replay prior from real full-frame labels.</summary>
     private void LoadEmpiricalPoseSamples()
     {
         _empiricalSamples.Clear();
+        _empiricalFlippedCount = 0;
         if (string.IsNullOrEmpty(empiricalLabelFolder) || !Directory.Exists(empiricalLabelFolder))
         {
             Debug.Log("[DataGen] Empirical pose prior disabled.");
@@ -900,13 +1086,22 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                 if (label == null || label.base_pose == null || label.schema_version < 2)
                     continue;
 
-                Quaternion inverseBase = Quaternion.Inverse(label.base_pose.rotation);
+                bool flip = ResolveEmpiricalFlip(label);
+                if (flip) _empiricalFlippedCount++;
+                // Old-convention base = arm frame * Rx(180), so the scene-convention arm frame
+                // is base * Rx(180) (self-inverse). A rotation offset R recorded in the old
+                // local frame becomes Rx R Rx here, i.e. Euler (x, -y, -z).
+                Quaternion armFrame = flip
+                    ? label.base_pose.rotation * Quaternion.Euler(180f, 0f, 0f)
+                    : label.base_pose.rotation;
+                Quaternion inverseBase = Quaternion.Inverse(armFrame);
+                Vector3 offset = label.forearm_rotation_offset;
                 var sample = new EmpiricalPoseSample
                 {
                     cameraPositionInBase = inverseBase * (label.camera_position - label.base_pose.position),
                     cameraRotationInBase = inverseBase * label.camera_rotation,
                     hingeAngle = label.hinge_angle_degrees,
-                    forearmRotationOffset = label.forearm_rotation_offset,
+                    forearmRotationOffset = flip ? new Vector3(offset.x, -offset.y, -offset.z) : offset,
                     sourceStem = Path.GetFileNameWithoutExtension(labelFiles[i]),
                     recordedCrop = label.crop_rect != null
                         ? new RectInt(label.crop_rect.x,
@@ -939,7 +1134,8 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
         }
 
         Debug.Log($"[DataGen] Loaded {_empiricalSamples.Count} empirical pose samples from " +
-            $"'{empiricalLabelFolder}' (paired backgrounds={pairEmpiricalBackground}).");
+            $"'{empiricalLabelFolder}' (paired backgrounds={pairEmpiricalBackground}); " +
+            $"{_empiricalFlippedCount} converted from the 180 deg-X base convention ({empiricalBaseConvention}).");
     }
 
     /// <summary>
@@ -1065,33 +1261,48 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                 _dataGenCompositeMat = new Material(compShader);
         }
 
-        // Async write worker
-        _writeQueue = new ConcurrentQueue<(byte[] pngData, string path)>();
+        // Async writers. PNG encoding also runs here (see EnqueuePng), so use a few threads.
+        _writeQueue = new ConcurrentQueue<WriteJob>();
         var writeQueue = _writeQueue;
         _writeWorkerError = null;
         _writeWorkerRunning = true;
-        _writeWorker = Task.Run(() =>
+        _offThreadPngMatches = null;
+        _photometricChecksDone = 0;
+        _photometricFastPathDisabled = false;
+        _writeWorkers = new Task[WriterThreadCount];
+        for (int t = 0; t < _writeWorkers.Length; t++)
         {
-            while ((_writeWorkerRunning || !writeQueue.IsEmpty) &&
-                   string.IsNullOrEmpty(_writeWorkerError))
+            _writeWorkers[t] = Task.Run(() =>
             {
-                if (writeQueue.TryDequeue(out var item))
+                while ((_writeWorkerRunning || !writeQueue.IsEmpty) &&
+                       string.IsNullOrEmpty(_writeWorkerError))
                 {
-                    try
+                    if (writeQueue.TryDequeue(out var job))
                     {
-                        File.WriteAllBytes(item.path, item.pngData);
+                        try
+                        {
+                            byte[] bytes = job.data;
+                            if (job.encodePng)
+                            {
+                                bytes = ImageConversion.EncodeArrayToPNG(job.data,
+                                    UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm,
+                                    (uint)job.width, (uint)job.height);
+                                _rawPixelPool.Add(job.data);
+                            }
+                            File.WriteAllBytes(job.path, bytes);
+                        }
+                        catch (System.Exception ex)
+                        {
+                            _writeWorkerError = $"{job.path}: {ex.Message}";
+                        }
                     }
-                    catch (System.Exception ex)
+                    else
                     {
-                        _writeWorkerError = $"{item.path}: {ex.Message}";
+                        Task.Delay(1).Wait();
                     }
                 }
-                else
-                {
-                    Task.Delay(1).Wait();
-                }
-            }
-        });
+            });
+        }
 
 
         // Gaussian splats are shaded from their stored spherical harmonics and do not
@@ -1147,17 +1358,18 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
 
         // ── Drain async writer ────────────────────────────
         _writeWorkerRunning = false;
-        if (_writeWorker != null)
+        if (_writeWorkers != null)
         {
-            bool drained = _writeWorker.Wait(TimeSpan.FromMinutes(2));
+            bool drained = Task.WaitAll(_writeWorkers, TimeSpan.FromMinutes(2));
             if (!drained)
                 Debug.LogError("[DataGen] PNG writer did not drain within two minutes.");
-            _writeWorker = null;
+            _writeWorkers = null;
         }
         if (!string.IsNullOrEmpty(_writeWorkerError))
             Debug.LogError($"[DataGen] PNG writer failed: {_writeWorkerError}");
         _writeQueue = null;
 
+        if (handOccluders != null) handOccluders.HideAll();
         if (_renderRT != null) { _renderRT.Release(); Destroy(_renderRT); _renderRT = null; }
         if (_captureTex != null) { Destroy(_captureTex); _captureTex = null; }
         if (_gpuCompositeRT != null) { _gpuCompositeRT.Release(); Destroy(_gpuCompositeRT); _gpuCompositeRT = null; }
@@ -1222,12 +1434,124 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
 
     }
 
+    const string RepoFolderName = "RobotKeypointTraining";
+
+    /// <summary>The RobotKeypointTraining checkout, or null when none can be found.</summary>
+    public string ResolveTrainingRepoRoot()
+    {
+        var candidates = new List<string>();
+        if (!string.IsNullOrEmpty(trainingRepoRoot)) candidates.Add(trainingRepoRoot);
+        string env = Environment.GetEnvironmentVariable("RKT_REPO_ROOT");
+        if (!string.IsNullOrEmpty(env)) candidates.Add(env);
+        string project = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+        candidates.Add(Path.Combine(Path.GetDirectoryName(project) ?? project, RepoFolderName));
+        foreach (var c in candidates)
+            if (Directory.Exists(Path.Combine(c, "scripts")) && Directory.Exists(Path.Combine(c, "datasets")))
+                return Path.GetFullPath(c);
+        return null;
+    }
+
+    /// <summary>
+    /// Resolves a dataset path the way every machine can use it:
+    ///  * relative            -> under the training repo root
+    ///  * absolute and present -> as is
+    ///  * absolute, missing, containing a RobotKeypointTraining folder (another machine's
+    ///    checkout) -> the same sub-path under THIS machine's repo root
+    /// Returns the input unchanged when nothing better exists; callers check existence.
+    /// </summary>
+    public string ResolveTrainingPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        string root = ResolveTrainingRepoRoot();
+        if (!Path.IsPathRooted(path))
+            return root != null ? Path.GetFullPath(Path.Combine(root, path)) : path;
+        string norm = path.Replace('/', '\\');
+        string marker = "\\" + RepoFolderName + "\\";
+        int i = norm.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (i >= 0)
+        {
+            string theirRoot = norm.Substring(0, i + marker.Length - 1);
+            if (!Directory.Exists(theirRoot) && root != null)
+                return Path.GetFullPath(Path.Combine(root, norm.Substring(i + marker.Length)));
+        }
+        return path;
+    }
+
+    /// <summary>
+    /// Resolves every path the current settings depend on and refuses to start when one
+    /// is missing. Before 2026-10-14 a missing pose bank or background folder only logged
+    /// and fell back (close-range random poses, solid colours) — which is how an evaluation
+    /// set generated on the wrong machine produced the misleading "26 deg / PCK 0.38".
+    /// </summary>
+    private bool ResolveAndValidatePaths()
+    {
+        string root = ResolveTrainingRepoRoot();
+        bool ok = true;
+        void Fail(string msg) { Debug.LogError("[DataGen] " + msg); ok = false; }
+
+        bool needEmpirical = replayEmpiricalSequence || empiricalPoseProbability > 0f;
+        if (needEmpirical)
+        {
+            if (string.IsNullOrEmpty(empiricalLabelFolder))
+                Fail("empiricalPoseProbability > 0 but empiricalLabelFolder is empty. Set the " +
+                     "pose bank (e.g. datasets/real/v002/labels) or set the probability to 0.");
+            else
+            {
+                string r = ResolveTrainingPath(empiricalLabelFolder);
+                if (!Directory.Exists(r))
+                    Fail($"Empirical pose bank not found: '{empiricalLabelFolder}' (resolved '{r}', repo root '{root ?? "<none>"}').");
+                else empiricalLabelFolder = r;
+            }
+        }
+
+        if (backgroundProbability > 0f && !useFixedSolidBackground)
+        {
+            string r = ResolveTrainingPath(backgroundFolder);
+            if (string.IsNullOrEmpty(backgroundFolder) || !Directory.Exists(r))
+                Fail($"Background folder not found: '{backgroundFolder}' (resolved '{r}'). Set it, " +
+                     "or set backgroundProbability to 0 / enable useFixedSolidBackground.");
+            else backgroundFolder = r;
+        }
+
+        if (realBackgroundProbability > 0f)
+        {
+            string r = ResolveTrainingPath(realBackgroundFolder);
+            if (string.IsNullOrEmpty(realBackgroundFolder) || !Directory.Exists(r))
+                Fail($"Real background folder not found: '{realBackgroundFolder}' (resolved '{r}').");
+            else realBackgroundFolder = r;
+        }
+
+        if (string.IsNullOrEmpty(outputRoot))
+            Fail("outputRoot is empty.");
+        else
+        {
+            // An absolute output path on a drive that exists is used exactly as given (the
+            // folder is created): only INPUT paths are re-rooted onto this machine's
+            // checkout. Re-rooting an output would silently write somewhere else.
+            string r = Path.IsPathRooted(outputRoot)
+                       && Directory.Exists(Path.GetPathRoot(Path.GetFullPath(outputRoot)) ?? "")
+                ? Path.GetFullPath(outputRoot)
+                : ResolveTrainingPath(outputRoot);
+            string drive = Path.GetPathRoot(Path.GetFullPath(r));
+            if (!Path.IsPathRooted(r) || string.IsNullOrEmpty(drive) || !Directory.Exists(drive))
+                Fail($"outputRoot '{outputRoot}' resolves to '{r}', which is not writable here.");
+            else outputRoot = r;
+        }
+
+        if (ok)
+            Debug.Log($"[DataGen] Paths: repo={root ?? "<none>"} poses='{empiricalLabelFolder}' " +
+                      $"backgrounds='{backgroundFolder}' realBackgrounds='{realBackgroundFolder}' output='{outputRoot}'");
+        return ok;
+    }
+
     /// <summary>
     /// Starts the generation loop.
     /// </summary>
     public void StartGeneration()
     {
         if (isGenerating) return;
+        if (!ResolveAndValidatePaths()) return;
+        if (handOccluders != null && !handOccluders.Prepare(generationSeed)) return;
 
         UnityEngine.Random.InitState(generationSeed);
 
@@ -1259,23 +1583,21 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
         }
 
         // Never merge two runs: skipped frames would leave stale image/label pairs.
-        string imagesDir = Path.Combine(outputRoot, "images");
-        string labelsDir = Path.Combine(outputRoot, "labels");
-        if (requireEmptyOutput &&
-            ((Directory.Exists(imagesDir) && Directory.GetFileSystemEntries(imagesDir).Length > 0) ||
-             (Directory.Exists(labelsDir) && Directory.GetFileSystemEntries(labelsDir).Length > 0)))
+        if (requireEmptyOutput)
         {
-            Debug.LogError($"[DataGen] Refusing non-empty output directory: {outputRoot}");
-            return;
+            foreach (string dir in OutputDirs())
+            {
+                if (HasEntries(Path.Combine(dir, "images")) || HasEntries(Path.Combine(dir, "labels")))
+                {
+                    Debug.LogError($"[DataGen] Refusing non-empty output directory: {dir}");
+                    return;
+                }
+            }
         }
 
-        // Create output directories
-        Directory.CreateDirectory(imagesDir);
-        Directory.CreateDirectory(labelsDir);
-        if (exportQaOverlay)
-            Directory.CreateDirectory(Path.Combine(outputRoot, "qa"));
-        if (exportForegroundMask)
-            Directory.CreateDirectory(Path.Combine(outputRoot, "masks"));
+        // Output directories are created per part as frames are saved.
+        _currentPartIndex = -1;
+        _currentPartDir = null;
 
         // Setup
         SetupCamera();
@@ -1284,8 +1606,22 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
         LoadRealBackgrounds();
         LoadEmpiricalPoseSamples();
 
+        // The folders exist (checked above); make sure they actually yielded data.
+        string emptyInput = null;
+        if ((replayEmpiricalSequence || empiricalPoseProbability > 0f) && _empiricalSamples.Count == 0)
+            emptyInput = $"no usable empirical poses loaded from '{empiricalLabelFolder}'";
+        else if (backgroundProbability > 0f && !useFixedSolidBackground && _backgroundTextures.Count == 0)
+            emptyInput = $"no background images loaded from '{backgroundFolder}'";
+        if (emptyInput != null)
+        {
+            Debug.LogError($"[DataGen] Refusing to generate: {emptyInput}.");
+            CleanupCamera();
+            return;
+        }
+
         currentFrame = 0;
         isGenerating = true;
+        GenerationStartedUtc = DateTime.UtcNow;
         _diagFrame = 0; // reset diagnostics counter each run
         _photometricSessionIndex = -1;
         _alphaDemotedCount = 0;
@@ -1317,8 +1653,11 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
     private IEnumerator GenerationLoop()
     {
         int maxFrames = totalFrames + 1;
+        ResetTiming();
         for (currentFrame = 0; currentFrame < maxFrames && isGenerating; currentFrame++)
         {
+            Lap(TimingStage.Other);
+
             // 1. Randomize hinge angle, or replay the angle coupled to a real camera pose.
             float hingeAngle = UnityEngine.Random.Range(hingeAngleRange.x, hingeAngleRange.y);
             EmpiricalPoseSample empirical = null;
@@ -1328,7 +1667,7 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                 empirical = _empiricalSamples[replayIndex];
                 hingeAngle = randomizeEmpiricalHinge
                     ? RandomRange(hingeAngleRange) : empirical.hingeAngle;
-                if (hingeController != null)
+                if (hingeController != null && replayEmpiricalForearmOffset)
                     hingeController.RotationOffset = empirical.forearmRotationOffset;
             }
             else if (_empiricalSamples.Count > 0 && UnityEngine.Random.value < empiricalPoseProbability)
@@ -1336,7 +1675,7 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                 empirical = _empiricalSamples[UnityEngine.Random.Range(0, _empiricalSamples.Count)];
                 hingeAngle = randomizeEmpiricalHinge
                     ? RandomRange(hingeAngleRange) : empirical.hingeAngle;
-                if (hingeController != null)
+                if (hingeController != null && replayEmpiricalForearmOffset)
                     hingeController.RotationOffset = empirical.forearmRotationOffset;
             }
             SetHingeAngle(hingeAngle);
@@ -1421,9 +1760,18 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
 
             // 3. Position camera
             PrepareCameraForFrame(cameraPose);
+            if (handOccluders != null)
+            {
+                if (TryGetForearmWorld(hingeAngle, out Vector3 elbowW, out Vector3 tipW))
+                    handOccluders.Randomize(elbowW, tipW, cameraPose.position);
+                else
+                    handOccluders.HideAll();
+            }
+            Lap(TimingStage.PoseSetup);
 
             // 4. Wait for the end of the frame to let URP/Unity render the main camera automatically
             yield return new WaitForEndOfFrame();
+            Lap(TimingStage.EngineFrame);
 
             if (currentFrame > 0)
             {
@@ -1431,13 +1779,19 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
 
                 // 6. Project keypoints at render resolution
                 var labelsAtRender = ProjectKeypoints(cameraPose, renderCamera);
+                MarkHandOcclusion(labelsAtRender, hingeAngle, cameraPose.position);
+                Lap(TimingStage.Project);
 
                 // 6b. Validate keypoints against splat alpha. A failed keypoint is
                 // demoted, while truncated frames with another valid target are kept.
+                // The first synchronous readback here also absorbs the wait for the GPU
+                // to finish this frame's splat render.
                 int alphaValidCount = ValidateKeypointAlpha(labelsAtRender);
+                Lap(TimingStage.AlphaReadback);
                 if (alphaValidCount == 0)
                 {
                     _zeroVisibleDropCount++;
+                    CountTimedSlot();
                     continue;
                 }
 
@@ -1476,15 +1830,17 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                     float cropScaleY = (float)cropOutputSize.y / cropRect.height;
                     foreach (var l in labelsAtRender)
                     {
-                        int cx = l.x - cropRect.x;
-                        int cy = l.y - cropRect.y;
+                        // Sub-pixel, unclamped: hidden keypoints keep where they really are.
+                        float cx = l.x - cropRect.x;
+                        float cy = l.y - cropRect.y;
                         cropLabels.Add(new KeypointLabel
                         {
                             name = l.name,
-                            x = Mathf.RoundToInt(cx * cropScaleX),
-                            y = Mathf.RoundToInt(cy * cropScaleY),
+                            x = cx * cropScaleX,
+                            y = cy * cropScaleY,
                             confidence = l.confidence,
-                            visible = l.visible && cx >= 0 && cy >= 0 && cx < cropRect.width && cy < cropRect.height
+                            visible = l.visible && cx >= 0 && cy >= 0 && cx < cropRect.width && cy < cropRect.height,
+                            hand_occluded = l.hand_occluded,
                         });
                     }
                 }
@@ -1511,15 +1867,17 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                     float cropScaleY = (float)cropOutputSize.y / cropRect.height;
                     foreach (var l in labelsAtRender)
                     {
-                        int cx = l.x - cropRect.x;
-                        int cy = l.y - cropRect.y;
+                        // Sub-pixel, unclamped: hidden keypoints keep where they really are.
+                        float cx = l.x - cropRect.x;
+                        float cy = l.y - cropRect.y;
                         cropLabels.Add(new KeypointLabel
                         {
                             name = l.name,
-                            x = Mathf.RoundToInt(cx * cropScaleX),
-                            y = Mathf.RoundToInt(cy * cropScaleY),
+                            x = cx * cropScaleX,
+                            y = cy * cropScaleY,
                             confidence = l.confidence,
-                            visible = l.visible && cx >= 0 && cy >= 0 && cx < cropRect.width && cy < cropRect.height
+                            visible = l.visible && cx >= 0 && cy >= 0 && cx < cropRect.width && cy < cropRect.height,
+                            hand_occluded = l.hand_occluded,
                         });
                     }
 
@@ -1527,12 +1885,15 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                     if (compositeRender != _captureTex) Destroy(compositeRender);
                 }
 
+                Lap(TimingStage.CompositeReadback);
+
                 // Photometric domain randomization (CPU, stays at 192² as today)
                 ApplyPhotometricRandomization(modelInputImage, saveIndex);
 
                 // Legacy flat cutouts are disabled in the scene and by default. This
                 // remains only so an old serialized experiment can be reproduced.
                 ApplyOccluderRandomization(modelInputImage, cropLabels);
+                Lap(TimingStage.Photometric);
 
                 // Count after every operation that can alter visibility. Previously the
                 // count was taken before occlusion, allowing all-invisible samples through.
@@ -1553,14 +1914,16 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                 // Save (async PNG write)
                 if (visibleCount > 0)
                 {
-                    SaveFrame(saveIndex, modelInputImage, cropLabels, hingeAngle, cameraPose,
-                        cropRect, empirical != null ? empirical.sourceStem : "", backgroundFile);
+                    int outputIndex = frameIndexOffset + saveIndex;
+                    SaveFrame(outputIndex, modelInputImage, cropLabels, hingeAngle, cameraPose,
+                        cropRect, empirical != null ? empirical.sourceStem : "", backgroundFile,
+                        labelsAtRender);
 
                     if (exportQaOverlay)
                     {
                         try
                         {
-                            SaveQaOverlay(saveIndex, modelInputImage, cropLabels);
+                            SaveQaOverlay(outputIndex, modelInputImage, cropLabels);
                         }
                         catch (System.Exception ex)
                         {
@@ -1569,6 +1932,8 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                     }
                 }
 
+                Lap(TimingStage.EncodeSave);
+
                 int pendingWriteLimit = Mathf.Max(16, maxPendingPngWrites);
                 while (isGenerating && _writeQueue != null &&
                        _writeQueue.Count > pendingWriteLimit &&
@@ -1576,6 +1941,7 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                 {
                     yield return null;
                 }
+                Lap(TimingStage.WriterWait);
                 if (!string.IsNullOrEmpty(_writeWorkerError))
                 {
                     Debug.LogError($"[DataGen] Stopping after PNG writer failure: {_writeWorkerError}");
@@ -1587,6 +1953,7 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                     Destroy(modelInputImage);
 
                 OnProgress?.Invoke(currentFrame, totalFrames);
+                CountTimedSlot();
             }
             // Frame 0 is warm-up: no yield return null needed, loop just
             // proceeds to next WaitForEndOfFrame directly (one editor frame per dataset frame).
@@ -2170,8 +2537,9 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
 
             if (!inBounds)
             {
-                label.x = Mathf.Clamp(Mathf.RoundToInt(screenPoint.x), 0, cam.pixelWidth - 1);
-                label.y = Mathf.Clamp(Mathf.RoundToInt(screenPoint.y), 0, cam.pixelHeight - 1);
+                // Unclamped: keypoints_full and the crop labels keep the true position.
+                label.x = screenPoint.x;
+                label.y = screenPoint.y;
                 label.visible = false;
                 label.confidence = 0f;
             }
@@ -2205,14 +2573,14 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                     }
                 }
 
-                label.x = Mathf.RoundToInt(screenPoint.x);
-                label.y = Mathf.RoundToInt(screenPoint.y);
+                label.x = screenPoint.x;
+                label.y = screenPoint.y;
                 label.visible = !occluded;
                 label.confidence = occluded ? 0f : 1f;
             }
 
             if (mirrorHorizontally)
-                label.x = w - 1 - label.x;
+                label.x = w - label.x;   // continuous coordinates: mirror about the frame edge
 
             labels.Add(label);
         }
@@ -2248,17 +2616,17 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                                    midSP.z > 0;
                 if (midInBounds)
                 {
-                    midLabel.x = Mathf.RoundToInt(midSP.x);
-                    midLabel.y = Mathf.RoundToInt(midSP.y);
+                    midLabel.x = midSP.x;
+                    midLabel.y = midSP.y;
                     midLabel.visible = true;
                     midLabel.confidence = 1f;
 
-                    if (mirrorHorizontally) midLabel.x = w - 1 - midLabel.x;
+                    if (mirrorHorizontally) midLabel.x = w - midLabel.x;
                 }
                 else
                 {
-                    midLabel.x = Mathf.Clamp(Mathf.RoundToInt(midSP.x), 0, cam.pixelWidth - 1);
-                    midLabel.y = Mathf.Clamp(Mathf.RoundToInt(midSP.y), 0, cam.pixelHeight - 1);
+                    midLabel.x = midSP.x;
+                    midLabel.y = midSP.y;
                 }
             }
             labels.Add(midLabel);
@@ -2341,28 +2709,32 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
     /// </summary>
     private void SaveFrame(int frameIndex, Texture2D image, List<KeypointLabel> labels,
         float hingeAngle, Pose cameraPose, RectInt sourceCrop, string replaySource,
-        string backgroundFile)
+        string backgroundFile, List<KeypointLabel> labelsAtRender)
     {
         string imageFileName = $"{frameIndex:D5}.png";
         string labelFileName = $"{frameIndex:D5}.json";
 
-        string imagePath = Path.Combine(outputRoot, "images", imageFileName);
-        string labelPath = Path.Combine(outputRoot, "labels", labelFileName);
+        string frameDir = FrameOutputDir(frameIndex);
+        string imagePath = Path.Combine(frameDir, "images", imageFileName);
+        string labelPath = Path.Combine(frameDir, "labels", labelFileName);
 
-        // Encode on main thread (192x192 is <1ms), write async
-        byte[] pngData = image.EncodeToPNG();
-        _writeQueue.Enqueue((pngData, imagePath));
+        // Encoded and written on the writer threads; main-thread encoding of the image
+        // and mask measured ~4 ms per frame.
+        EnqueuePng(image, imagePath);
 
         string foregroundMaskFile = "";
         if (exportForegroundMask && _foregroundMaskTex != null)
         {
             foregroundMaskFile = imageFileName;
-            string maskPath = Path.Combine(outputRoot, "masks", foregroundMaskFile);
-            _writeQueue.Enqueue((_foregroundMaskTex.EncodeToPNG(), maskPath));
+            string maskPath = Path.Combine(frameDir, "masks", foregroundMaskFile);
+            EnqueuePng(_foregroundMaskTex, maskPath);
         }
 
         // Labels are in bottom-up space; PNG is top-down.  Flip y so the
-        // JSON coords match what PIL reads from the PNG.
+        // JSON coords match what PIL reads from the PNG. Continuous coordinates flip about
+        // the image edge (h - y), exactly as real labels do (v = H - ...). The old
+        // integer flip h - 1 - y put every synthetic label 1 px (at 192) off the
+        // real-label convention.
         var topDownLabels = new List<KeypointLabel>();
         int h = cropOutputSize.y;
         foreach (var kp in labels)
@@ -2371,11 +2743,33 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
             {
                 name = kp.name,
                 x = kp.x,
-                y = h - 1 - kp.y,
+                y = h - kp.y,
                 confidence = kp.confidence,
-                visible = kp.visible
+                visible = kp.visible,
+                hand_occluded = kp.hand_occluded,
             });
         }
+
+        // Full-render keypoints (top-down, unclamped) for crop-coverage analysis.
+        var fullLabels = new List<KeypointLabel>();
+        if (labelsAtRender != null)
+            foreach (var kp in labelsAtRender)
+                fullLabels.Add(new KeypointLabel
+                {
+                    name = kp.name, x = kp.x, y = renderResolution.y - kp.y,
+                    confidence = kp.confidence, visible = kp.visible, hand_occluded = kp.hand_occluded,
+                });
+
+        // The camera/base geometry real labels carry, so offline tools and the model's
+        // view input (ModelViewFeatures / view_features.py) work on synthetic frames too.
+        var c2w = Matrix4x4.TRS(cameraPose.position, cameraPose.rotation, Vector3.one);
+        GetRenderIntrinsics(out float fx, out float fy, out float pcx, out float pcy);
+        var cropTopDown = new RectInt(sourceCrop.x,
+            renderResolution.y - sourceCrop.y - sourceCrop.height, sourceCrop.width, sourceCrop.height);
+        float[] view = new float[ModelViewFeatures.Length];
+        bool viewOk = !mirrorHorizontally && !flipVertically && ModelViewFeatures.Compute(
+            c2w, fx, fy, pcx, pcy, renderResolution.y, cropTopDown.x, cropTopDown.y,
+            cropTopDown.width, cropTopDown.height, baseTransform.rotation, view);
 
         var frameLabel = new FrameLabel
         {
@@ -2418,11 +2812,147 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                 y = renderResolution.y - sourceCrop.y - sourceCrop.height,
                 width = sourceCrop.width,
                 height = sourceCrop.height
-            }
+            },
+            intrinsics = new IntrinsicsLabel
+            {
+                fx = fx, fy = fy, cx = pcx, cy = pcy,
+                width = renderResolution.x, height = renderResolution.y,
+            },
+            camera_to_world_m = RowMajor(c2w),
+            base_pose = new PoseLabel { position = baseTransform.position, rotation = baseTransform.rotation },
+            base_scale = baseTransform.lossyScale,
+            view_features = viewOk ? view : Array.Empty<float>(),
+            keypoints_full = fullLabels,
         };
+        frameLabel.synthetic_augmentation.hands =
+            handOccluders != null ? handOccluders.LastSummary : "";
 
+        // Written by the same worker as the PNGs. A synchronous write here stalled the
+        // render loop for a full directory scan per frame on the exFAT dataset drive.
         string json = JsonUtility.ToJson(frameLabel, true);
-        File.WriteAllText(labelPath, json);
+        EnqueueWrite(System.Text.Encoding.UTF8.GetBytes(json), labelPath);
+    }
+
+    /// <summary>
+    /// Pinhole intrinsics of the render camera in the real-label convention
+    /// (ForearmKeypointDetector.ProjectToFrame): u = X/Z*fx + cx, v = H - (Y/Z*fy + cy),
+    /// camera +Z forward. Measured numerically through WorldToScreenPoint so it is exact
+    /// for whatever projection (FOV, aspect, lens shift) the camera actually uses.
+    /// </summary>
+    private void GetRenderIntrinsics(out float fx, out float fy, out float cx, out float cy)
+    {
+        Transform t = renderCamera.transform;
+        Vector3 Screen(Vector3 local) => renderCamera.WorldToScreenPoint(t.position + t.rotation * local);
+        Vector3 c = Screen(new Vector3(0f, 0f, 1f));
+        cx = c.x;
+        cy = c.y;
+        fx = Screen(new Vector3(1f, 0f, 1f)).x - c.x;
+        fy = Screen(new Vector3(0f, 1f, 1f)).y - c.y;
+    }
+
+    private static float[] RowMajor(Matrix4x4 m)
+    {
+        var a = new float[16];
+        for (int r = 0; r < 4; r++)
+            for (int col = 0; col < 4; col++)
+                a[r * 4 + col] = m[r, col];
+        return a;
+    }
+
+    /// <summary>World elbow and forearm tip at a hinge angle, by the same FK as the labels.</summary>
+    private bool TryGetForearmWorld(float hingeAngleDeg, out Vector3 elbowWorld, out Vector3 tipWorld)
+    {
+        elbowWorld = tipWorld = Vector3.zero;
+        if (baseTransform == null || sparseSolver == null) return false;
+        DetectorKeypoint3D[] keypoints = sparseSolver.GetKeypoints();
+        if (keypoints == null) return false;
+        DetectorKeypoint3D elbow = default, tip = default;
+        bool hasElbow = false, hasTip = false;
+        foreach (DetectorKeypoint3D kp in keypoints)
+        {
+            if (!hasElbow && kp.name != null && kp.name.Contains("elbow")) { elbow = kp; hasElbow = true; }
+            if (!hasTip && kp.name != null && (kp.name.Contains("forearm_tip") || kp.name.Contains("forearm_end")))
+            { tip = kp; hasTip = true; }
+        }
+        if (!hasElbow || !hasTip) return false;
+        Vector3 elbowLocal = KeypointGeometry.ApplyHingeInBaseLocal(
+            elbow, hingeAngleDeg, sparseSolver.HingeLocalPivot, sparseSolver.HingeLocalAxis);
+        Vector3 tipLocal = KeypointGeometry.ApplyHingeInBaseLocal(
+            tip, hingeAngleDeg, sparseSolver.HingeLocalPivot, sparseSolver.HingeLocalAxis);
+        tipLocal = ApplyForearmCalibration(tipLocal, sparseSolver.HingeLocalPivot);
+        elbowWorld = baseTransform.TransformPoint(elbowLocal);
+        tipWorld = baseTransform.TransformPoint(tipLocal);
+        return true;
+    }
+
+    /// <summary>Flags keypoints a rendered hand covers. They stay visible (see
+    /// SyntheticHandOccluders); the flag is for analysis.</summary>
+    private void MarkHandOcclusion(List<KeypointLabel> labels, float hingeAngleDeg, Vector3 cameraPosition)
+    {
+        if (handOccluders == null || handOccluders.ActiveCount == 0) return;
+        if (!TryGetForearmWorld(hingeAngleDeg, out Vector3 elbowW, out Vector3 tipW)) return;
+        handOccluders.BakeForQueries();
+        foreach (var kp in labels)
+        {
+            Vector3 w;
+            if (kp.name.Contains("forearm_tip") || kp.name.Contains("forearm_end")) w = tipW;
+            else if (kp.name.Contains("forearm_mid")) w = 0.5f * (elbowW + tipW);
+            else if (kp.name.Contains("elbow")) w = elbowW;
+            else continue;
+            kp.hand_occluded = handOccluders.Occludes(cameraPosition, w);
+        }
+    }
+
+    private void EnqueueWrite(byte[] data, string path)
+    {
+        _writeQueue.Enqueue(new WriteJob { path = path, data = data });
+    }
+
+    /// <summary>
+    /// Queues a texture's current CPU pixels for PNG encoding on a writer thread.
+    /// The first call of a run encodes on both paths and compares the bytes; if the
+    /// thread-safe encoder does not reproduce Texture2D.EncodeToPNG exactly (row order,
+    /// format), the whole run keeps encoding on the main thread instead.
+    /// </summary>
+    private void EnqueuePng(Texture2D tex, string path)
+    {
+        int w = tex.width, h = tex.height;
+        NativeArray<byte> raw = tex.GetRawTextureData<byte>();
+        bool rawIsRgba32 = tex.format == TextureFormat.RGBA32 && raw.Length == w * h * 4;
+
+        if (rawIsRgba32 && _offThreadPngMatches == null)
+        {
+            byte[] reference = tex.EncodeToPNG();
+            byte[] threaded = ImageConversion.EncodeArrayToPNG(raw.ToArray(),
+                UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm, (uint)w, (uint)h);
+            _offThreadPngMatches = BytesEqual(reference, threaded);
+            if (_offThreadPngMatches.Value)
+                Debug.Log("[DataGen] Off-thread PNG encoding verified byte-identical; encoding on writer threads.");
+            else
+                Debug.LogWarning("[DataGen] Off-thread PNG encoding differs from EncodeToPNG; " +
+                    "encoding on the main thread for this run.");
+            EnqueueWrite(reference, path);
+            return;
+        }
+
+        if (!rawIsRgba32 || _offThreadPngMatches != true)
+        {
+            EnqueueWrite(tex.EncodeToPNG(), path);
+            return;
+        }
+
+        if (!_rawPixelPool.TryTake(out byte[] buffer) || buffer.Length != raw.Length)
+            buffer = new byte[raw.Length];
+        raw.CopyTo(buffer);
+        _writeQueue.Enqueue(new WriteJob { path = path, data = buffer, encodePng = true, width = w, height = h });
+    }
+
+    private static bool BytesEqual(byte[] a, byte[] b)
+    {
+        if (a == null || b == null || a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+            if (a[i] != b[i]) return false;
+        return true;
     }
 
     /// <summary>
@@ -2433,7 +2963,7 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
     /// </summary>
     private void SaveQaOverlay(int frameIndex, Texture2D image, List<KeypointLabel> labels)
     {
-        string qaDir = Path.Combine(outputRoot, "qa");
+        string qaDir = Path.Combine(FrameOutputDir(frameIndex), "qa");
         Directory.CreateDirectory(qaDir);
 
         int w = cropOutputSize.x;
@@ -2454,16 +2984,18 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
 
         Color skeleton = new Color(1f, 1f, 1f, 0.85f);
         if (tip != null && mid != null && tip.visible && mid.visible)
-            DrawQaLine(overlay, tip.x, tip.y, mid.x, mid.y, skeleton);
+            DrawQaLine(overlay, Mathf.RoundToInt(tip.x), Mathf.RoundToInt(tip.y),
+                Mathf.RoundToInt(mid.x), Mathf.RoundToInt(mid.y), skeleton);
         if (mid != null && hinge != null && mid.visible && hinge.visible)
-            DrawQaLine(overlay, mid.x, mid.y, hinge.x, hinge.y, skeleton);
+            DrawQaLine(overlay, Mathf.RoundToInt(mid.x), Mathf.RoundToInt(mid.y),
+                Mathf.RoundToInt(hinge.x), Mathf.RoundToInt(hinge.y), skeleton);
 
         foreach (var kp in labels)
             DrawQaMarker(overlay, kp, QaMarkerColor(kp.name));
         overlay.Apply();
 
-        string qaPath = Path.Combine(outputRoot, "qa", $"{frameIndex:D5}.png");
-        _writeQueue.Enqueue((overlay.EncodeToPNG(), qaPath)); // async write, same worker as images
+        string qaPath = Path.Combine(qaDir, $"{frameIndex:D5}.png");
+        EnqueueWrite(overlay.EncodeToPNG(), qaPath); // async write, same workers as images
         Destroy(overlay);
     }
 
@@ -2479,7 +3011,7 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
     private static void DrawQaMarker(Texture2D image, KeypointLabel kp, Color color)
     {
         int w = image.width, h = image.height;
-        int cx = kp.x, cy = kp.y;
+        int cx = Mathf.RoundToInt(kp.x), cy = Mathf.RoundToInt(kp.y);
         if (cx < 0 || cx >= w || cy < 0 || cy >= h) return;
 
         if (kp.visible)
@@ -2676,9 +3208,13 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
         float jx = (UnityEngine.Random.value - 0.5f) * 2f * cropJitterFraction * r.width;
         float jy = (UnityEngine.Random.value - 0.5f) * 2f * cropJitterFraction * r.height;
         float js = 1f + (UnityEngine.Random.value - 0.5f) * 2f * cropJitterFraction;
-        int nx = Mathf.Clamp(Mathf.RoundToInt(r.x + jx), 0, imgW - 1);
-        int ny = Mathf.Clamp(Mathf.RoundToInt(r.y + jy), 0, imgH - 1);
-        int side = Mathf.Min(Mathf.RoundToInt(r.width * js), Mathf.Min(imgW - nx, imgH - ny));
+        // Size first, then shift the square back INSIDE the frame. The previous version
+        // shrank the crop to fit after shifting, so jitter systematically made crops
+        // smaller: a 0.2 test batch had 15% of crops at the 960 max vs 86% of real v003
+        // crops, and pushed keypoints off-crop in 21% of frames vs 1.9% on device.
+        int side = Mathf.Clamp(Mathf.RoundToInt(r.width * js), 32, Mathf.Min(imgW, imgH));
+        int nx = Mathf.Clamp(Mathf.RoundToInt(r.x + 0.5f * (r.width - side) + jx), 0, imgW - side);
+        int ny = Mathf.Clamp(Mathf.RoundToInt(r.y + 0.5f * (r.height - side) + jy), 0, imgH - side);
         return new RectInt(nx, ny, side, side);
     }
 
@@ -2812,6 +3348,20 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
             $"contrast={_sessionContrast:F3}, tintR={_sessionTintR:F3}, tintB={_sessionTintB:F3}");
     }
 
+    // Photometric fast path. For the first PhotometricCheckFrames frames of a run the
+    // original per-pixel implementation also runs on a copy and the two are compared
+    // byte for byte; any difference switches the rest of the run to the original.
+    private const int PhotometricCheckFrames = 100;
+    private int _photometricChecksDone;
+    private bool _photometricFastPathDisabled;
+    private Color32[] _photoPixels;
+    private readonly float[] _toneLutR = new float[256];
+    private readonly float[] _toneLutG = new float[256];
+    private readonly float[] _toneLutB = new float[256];
+    private byte[] _requantizeLut;
+    private float[] _blurKernel;
+    private float _blurKernelSigma = float.NaN;
+
     /// <summary>
     /// Applies a stable lab-lighting base for a block of frames, plus only small
     /// frame-to-frame auto-exposure wobble. Blur/noise remain per-frame sensor effects.
@@ -2823,56 +3373,212 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
 
         int w = image.width;
         int h = image.height;
-        // Zero-copy view into the texture's CPU pixel buffer (RGBA32 ↔ Color32).
-        // Editing in place avoids the per-frame GetPixels32/SetPixels32 allocations
-        // that were driving the periodic GC stall.
-        NativeArray<Color32> pixels = image.GetRawTextureData<Color32>();
 
-        // Session-coherent gamma / brightness / contrast, with small exposure wobble.
+        // Per-frame parameters are drawn here, in the same order as before, so a seed
+        // reproduces the same dataset whichever pixel path runs below.
+        float gamma = Mathf.Max(0.05f, _sessionGamma +
+            UnityEngine.Random.Range(-perFrameGammaJitter, perFrameGammaJitter));
+        float brightness = Mathf.Max(0f, _sessionBrightness +
+            UnityEngine.Random.Range(-perFrameBrightnessJitter, perFrameBrightnessJitter));
+        float contrast = Mathf.Max(0f, _sessionContrast +
+            UnityEngine.Random.Range(-perFrameContrastJitter, perFrameContrastJitter));
+        _lastAppliedGamma = gamma;
+        _lastAppliedBrightness = brightness;
+        _lastAppliedContrast = contrast;
+        _lastAppliedTintR = _sessionTintR;
+        _lastAppliedTintB = _sessionTintB;
+
+        // Work on a managed copy: in the Editor every NativeArray element access is
+        // safety-checked, which made this pass cost ~10 ms per frame.
+        NativeArray<Color32> native = image.GetRawTextureData<Color32>();
+        if (_photoPixels == null || _photoPixels.Length != native.Length)
+            _photoPixels = new Color32[native.Length];
+        native.CopyTo(_photoPixels);
+
+        // With noise and colour shift off (production) the output does not depend on the
+        // RNG, so the fast path can be checked against the original exactly.
+        bool rngFree = !(noiseStd > 0f) && colorShiftAmount == 0f;
+        if (_photometricFastPathDisabled || !rngFree)
         {
-            float gamma = Mathf.Max(0.05f, _sessionGamma +
-                UnityEngine.Random.Range(-perFrameGammaJitter, perFrameGammaJitter));
-            float brightness = Mathf.Max(0f, _sessionBrightness +
-                UnityEngine.Random.Range(-perFrameBrightnessJitter, perFrameBrightnessJitter));
-            float contrast = Mathf.Max(0f, _sessionContrast +
-                UnityEngine.Random.Range(-perFrameContrastJitter, perFrameContrastJitter));
-            _lastAppliedGamma = gamma;
-            _lastAppliedBrightness = brightness;
-            _lastAppliedContrast = contrast;
-            _lastAppliedTintR = _sessionTintR;
-            _lastAppliedTintB = _sessionTintB;
-
-            if (Mathf.Abs(gamma - 1f) > 0.001f || Mathf.Abs(brightness - 1f) > 0.001f ||
-                Mathf.Abs(contrast - 1f) > 0.001f || Mathf.Abs(_sessionTintR - 1f) > 0.001f ||
-                Mathf.Abs(_sessionTintB - 1f) > 0.001f ||
-                Mathf.Abs(saturationMultiplier - 1f) > 0.001f)
+            if (_photometricFastPathDisabled)
+                ApplyPhotometricReference(_photoPixels, w, h, gamma, brightness, contrast,
+                    _photoRand ?? new System.Random());
+            else
+                ApplyPhotometricFast(_photoPixels, w, h, gamma, brightness, contrast);
+        }
+        else
+        {
+            Color32[] reference = null;
+            if (_photometricChecksDone < PhotometricCheckFrames)
             {
-                float invGamma = 1f / gamma;
-                for (int i = 0; i < pixels.Length; i++)
+                reference = (Color32[])_photoPixels.Clone();
+                ApplyPhotometricReference(reference, w, h, gamma, brightness, contrast, new System.Random(0));
+                _photometricChecksDone++;
+            }
+            ApplyPhotometricFast(_photoPixels, w, h, gamma, brightness, contrast);
+            if (reference != null)
+            {
+                int mismatched = 0, maxDiff = 0;
+                for (int i = 0; i < reference.Length; i++)
                 {
-                    float r = pixels[i].r / 255f;
-                    float g = pixels[i].g / 255f;
-                    float b = pixels[i].b / 255f;
-
-                    r = Mathf.Pow(Mathf.Clamp01(r), invGamma);
-                    g = Mathf.Pow(Mathf.Clamp01(g), invGamma);
-                    b = Mathf.Pow(Mathf.Clamp01(b), invGamma);
-
-                    r = Mathf.Clamp01(((r - 0.5f) * contrast + 0.5f) * brightness * _sessionTintR);
-                    g = Mathf.Clamp01(((g - 0.5f) * contrast + 0.5f) * brightness);
-                    b = Mathf.Clamp01(((b - 0.5f) * contrast + 0.5f) * brightness * _sessionTintB);
-
-                    float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    r = Mathf.Clamp01(luma + (r - luma) * saturationMultiplier);
-                    g = Mathf.Clamp01(luma + (g - luma) * saturationMultiplier);
-                    b = Mathf.Clamp01(luma + (b - luma) * saturationMultiplier);
-
-                    pixels[i] = new Color32(
-                        (byte)Mathf.Clamp((int)(r * 255f), 0, 255),
-                        (byte)Mathf.Clamp((int)(g * 255f), 0, 255),
-                        (byte)Mathf.Clamp((int)(b * 255f), 0, 255),
-                        pixels[i].a);
+                    Color32 a = reference[i], b = _photoPixels[i];
+                    int d = Mathf.Max(Mathf.Abs(a.r - b.r), Mathf.Max(Mathf.Abs(a.g - b.g), Mathf.Abs(a.b - b.b)));
+                    if (d > 0 || a.a != b.a) { mismatched++; maxDiff = Mathf.Max(maxDiff, d); }
                 }
+                if (mismatched > 0)
+                {
+                    Debug.LogWarning($"[DataGen] Photometric fast path differs from the original on frame " +
+                        $"{frameIndex} ({mismatched} pixels, max {maxDiff} levels); using the original " +
+                        "implementation for the rest of this run.");
+                    _photometricFastPathDisabled = true;
+                    Array.Copy(reference, _photoPixels, reference.Length);
+                }
+                else if (_photometricChecksDone == PhotometricCheckFrames)
+                {
+                    Debug.Log($"[DataGen] Photometric fast path matched the original on " +
+                        $"{PhotometricCheckFrames} frames; checks off for the rest of this run.");
+                }
+            }
+            // The original pass drew 3 values per pixel from _photoRand even at zero
+            // noise; keep the stream aligned for the legacy occluders that share it.
+            if (occluderCount > 0 && _photoRand != null)
+                for (int i = 0; i < 3 * _photoPixels.Length; i++)
+                    _photoRand.NextDouble();
+        }
+
+        native.CopyFrom(_photoPixels);
+        image.Apply();
+    }
+
+    private bool NeedsToneAdjust(float gamma, float brightness, float contrast)
+    {
+        return Mathf.Abs(gamma - 1f) > 0.001f || Mathf.Abs(brightness - 1f) > 0.001f ||
+            Mathf.Abs(contrast - 1f) > 0.001f || Mathf.Abs(_sessionTintR - 1f) > 0.001f ||
+            Mathf.Abs(_sessionTintB - 1f) > 0.001f ||
+            Mathf.Abs(saturationMultiplier - 1f) > 0.001f;
+    }
+
+    /// <summary>
+    /// Same arithmetic as <see cref="ApplyPhotometricReference"/>, reorganised: the
+    /// per-channel tone curve and the zero-noise re-quantization are evaluated once per
+    /// byte value into lookup tables, and the blur kernel is cached across frames.
+    /// </summary>
+    private void ApplyPhotometricFast(Color32[] pixels, int w, int h,
+        float gamma, float brightness, float contrast)
+    {
+        int n = pixels.Length;
+
+        if (NeedsToneAdjust(gamma, brightness, contrast))
+        {
+            float invGamma = 1f / gamma;
+            for (int v = 0; v < 256; v++)
+            {
+                float x = v / 255f;
+                x = Mathf.Pow(Mathf.Clamp01(x), invGamma);
+                _toneLutR[v] = Mathf.Clamp01(((x - 0.5f) * contrast + 0.5f) * brightness * _sessionTintR);
+                _toneLutG[v] = Mathf.Clamp01(((x - 0.5f) * contrast + 0.5f) * brightness);
+                _toneLutB[v] = Mathf.Clamp01(((x - 0.5f) * contrast + 0.5f) * brightness * _sessionTintB);
+            }
+
+            float saturation = saturationMultiplier;
+            for (int i = 0; i < n; i++)
+            {
+                Color32 c = pixels[i];
+                float r = _toneLutR[c.r];
+                float g = _toneLutG[c.g];
+                float b = _toneLutB[c.b];
+
+                float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                r = Mathf.Clamp01(luma + (r - luma) * saturation);
+                g = Mathf.Clamp01(luma + (g - luma) * saturation);
+                b = Mathf.Clamp01(luma + (b - luma) * saturation);
+
+                pixels[i] = new Color32(
+                    (byte)Mathf.Clamp((int)(r * 255f), 0, 255),
+                    (byte)Mathf.Clamp((int)(g * 255f), 0, 255),
+                    (byte)Mathf.Clamp((int)(b * 255f), 0, 255),
+                    c.a);
+            }
+        }
+
+        if (blurSigma > 0.01f)
+        {
+            int radius = Mathf.Clamp(Mathf.RoundToInt(blurSigma * 2f), 1, 5);
+            if (_blurKernel == null || _blurKernel.Length != radius * 2 + 1 || _blurKernelSigma != blurSigma)
+            {
+                _blurKernel = new float[radius * 2 + 1];
+                float kSum = 0f;
+                for (int i = -radius; i <= radius; i++)
+                {
+                    _blurKernel[i + radius] = Mathf.Exp(-i * i / (2f * blurSigma * blurSigma));
+                    kSum += _blurKernel[i + radius];
+                }
+                for (int i = 0; i < _blurKernel.Length; i++) _blurKernel[i] /= kSum;
+                _blurKernelSigma = blurSigma;
+            }
+            BlurSeparable(pixels, w, h, radius, _blurKernel);
+        }
+
+        if (!(noiseStd > 0f) && colorShiftAmount == 0f)
+        {
+            // At zero noise the original pass still sent every channel through
+            // v / 255 * 255 in float, which can truncate a level; same mapping, per byte.
+            if (_requantizeLut == null)
+            {
+                _requantizeLut = new byte[256];
+                for (int v = 0; v < 256; v++)
+                {
+                    float x = v / 255f;
+                    _requantizeLut[v] = (byte)Mathf.Clamp((int)(Mathf.Clamp01(x) * 255f), 0, 255);
+                }
+            }
+            byte[] lut = _requantizeLut;
+            for (int i = 0; i < n; i++)
+            {
+                Color32 c = pixels[i];
+                pixels[i] = new Color32(lut[c.r], lut[c.g], lut[c.b], c.a);
+            }
+        }
+        else
+        {
+            ApplyNoiseAndColorShift(pixels, _photoRand ?? new System.Random());
+        }
+    }
+
+    /// <summary>
+    /// The original per-pixel implementation. Kept as the reference the fast path is
+    /// checked against, and as the fallback if a check ever fails.
+    /// </summary>
+    private void ApplyPhotometricReference(Color32[] pixels, int w, int h,
+        float gamma, float brightness, float contrast, System.Random rand)
+    {
+        if (NeedsToneAdjust(gamma, brightness, contrast))
+        {
+            float invGamma = 1f / gamma;
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                float r = pixels[i].r / 255f;
+                float g = pixels[i].g / 255f;
+                float b = pixels[i].b / 255f;
+
+                r = Mathf.Pow(Mathf.Clamp01(r), invGamma);
+                g = Mathf.Pow(Mathf.Clamp01(g), invGamma);
+                b = Mathf.Pow(Mathf.Clamp01(b), invGamma);
+
+                r = Mathf.Clamp01(((r - 0.5f) * contrast + 0.5f) * brightness * _sessionTintR);
+                g = Mathf.Clamp01(((g - 0.5f) * contrast + 0.5f) * brightness);
+                b = Mathf.Clamp01(((b - 0.5f) * contrast + 0.5f) * brightness * _sessionTintB);
+
+                float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                r = Mathf.Clamp01(luma + (r - luma) * saturationMultiplier);
+                g = Mathf.Clamp01(luma + (g - luma) * saturationMultiplier);
+                b = Mathf.Clamp01(luma + (b - luma) * saturationMultiplier);
+
+                pixels[i] = new Color32(
+                    (byte)Mathf.Clamp((int)(r * 255f), 0, 255),
+                    (byte)Mathf.Clamp((int)(g * 255f), 0, 255),
+                    (byte)Mathf.Clamp((int)(b * 255f), 0, 255),
+                    pixels[i].a);
             }
         }
 
@@ -2888,54 +3594,62 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                 kSum += kernel[i + radius];
             }
             for (int i = 0; i < kernel.Length; i++) kernel[i] /= kSum;
-
-            // Horizontal pass — reuse preallocated buffers when they match this image.
-            int n = pixels.Length;
-            float[] tmpR = (_blurTmpR != null && _blurTmpR.Length == n) ? _blurTmpR : new float[n];
-            float[] tmpG = (_blurTmpG != null && _blurTmpG.Length == n) ? _blurTmpG : new float[n];
-            float[] tmpB = (_blurTmpB != null && _blurTmpB.Length == n) ? _blurTmpB : new float[n];
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    float sr = 0f, sg = 0f, sb = 0f;
-                    for (int dx = -radius; dx <= radius; dx++)
-                    {
-                        int sx = Mathf.Clamp(x + dx, 0, w - 1);
-                        Color32 c = pixels[y * w + sx];
-                        float k = kernel[dx + radius];
-                        sr += c.r * k; sg += c.g * k; sb += c.b * k;
-                    }
-                    int idx = y * w + x;
-                    tmpR[idx] = sr; tmpG[idx] = sg; tmpB[idx] = sb;
-                }
-            }
-            // Vertical pass
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    float sr = 0f, sg = 0f, sb = 0f;
-                    for (int dy = -radius; dy <= radius; dy++)
-                    {
-                        int sy = Mathf.Clamp(y + dy, 0, h - 1);
-                        float k = kernel[dy + radius];
-                        sr += tmpR[sy * w + x] * k;
-                        sg += tmpG[sy * w + x] * k;
-                        sb += tmpB[sy * w + x] * k;
-                    }
-                    int idx = y * w + x;
-                    pixels[idx] = new Color32(
-                        (byte)Mathf.Clamp((int)sr, 0, 255),
-                        (byte)Mathf.Clamp((int)sg, 0, 255),
-                        (byte)Mathf.Clamp((int)sb, 0, 255),
-                        pixels[idx].a);
-                }
-            }
+            BlurSeparable(pixels, w, h, radius, kernel);
         }
 
-        // Additive Gaussian noise + color shift
-        var rand = _photoRand ?? new System.Random();
+        ApplyNoiseAndColorShift(pixels, rand);
+    }
+
+    private void BlurSeparable(Color32[] pixels, int w, int h, int radius, float[] kernel)
+    {
+        // Horizontal pass — reuse preallocated buffers when they match this image.
+        int n = pixels.Length;
+        float[] tmpR = (_blurTmpR != null && _blurTmpR.Length == n) ? _blurTmpR : new float[n];
+        float[] tmpG = (_blurTmpG != null && _blurTmpG.Length == n) ? _blurTmpG : new float[n];
+        float[] tmpB = (_blurTmpB != null && _blurTmpB.Length == n) ? _blurTmpB : new float[n];
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                float sr = 0f, sg = 0f, sb = 0f;
+                for (int dx = -radius; dx <= radius; dx++)
+                {
+                    int sx = Mathf.Clamp(x + dx, 0, w - 1);
+                    Color32 c = pixels[y * w + sx];
+                    float k = kernel[dx + radius];
+                    sr += c.r * k; sg += c.g * k; sb += c.b * k;
+                }
+                int idx = y * w + x;
+                tmpR[idx] = sr; tmpG[idx] = sg; tmpB[idx] = sb;
+            }
+        }
+        // Vertical pass
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                float sr = 0f, sg = 0f, sb = 0f;
+                for (int dy = -radius; dy <= radius; dy++)
+                {
+                    int sy = Mathf.Clamp(y + dy, 0, h - 1);
+                    float k = kernel[dy + radius];
+                    sr += tmpR[sy * w + x] * k;
+                    sg += tmpG[sy * w + x] * k;
+                    sb += tmpB[sy * w + x] * k;
+                }
+                int idx = y * w + x;
+                pixels[idx] = new Color32(
+                    (byte)Mathf.Clamp((int)sr, 0, 255),
+                    (byte)Mathf.Clamp((int)sg, 0, 255),
+                    (byte)Mathf.Clamp((int)sb, 0, 255),
+                    pixels[idx].a);
+            }
+        }
+    }
+
+    // Additive Gaussian noise + color shift
+    private void ApplyNoiseAndColorShift(Color32[] pixels, System.Random rand)
+    {
         for (int i = 0; i < pixels.Length; i++)
         {
             float r = pixels[i].r / 255f;
@@ -2959,9 +3673,6 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
                 (byte)Mathf.Clamp((int)(Mathf.Clamp01(b) * 255f), 0, 255),
                 pixels[i].a);
         }
-
-        // pixels is a direct view; Apply() uploads the edits (no SetPixels32 copy needed).
-        image.Apply();
     }
 
     private static float BoxMuller(System.Random rand)
@@ -3021,8 +3732,8 @@ public class SyntheticKeypointDataGenerator : MonoBehaviour
             {
                 if (!kp.visible) continue;
 
-                int px = Mathf.Clamp(kp.x, 0, w - 1);
-                int py = Mathf.Clamp(flipVertically ? h - 1 - kp.y : kp.y, 0, h - 1);
+                int px = Mathf.Clamp(Mathf.FloorToInt(kp.x), 0, w - 1);
+                int py = Mathf.Clamp(Mathf.FloorToInt(flipVertically ? h - kp.y : kp.y), 0, h - 1);
                 int x0 = Mathf.Clamp(px - probeRadius, 0, Mathf.Max(0, w - probeSize));
                 int y0 = Mathf.Clamp(py - probeRadius, 0, Mathf.Max(0, h - probeSize));
                 _alphaProbeTex.ReadPixels(new Rect(x0, y0, probeSize, probeSize), 0, 0);

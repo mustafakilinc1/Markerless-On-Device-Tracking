@@ -1,0 +1,38 @@
+{
+  "_why": "2026-12-03 crop-scale consistency fine-tune = finetune_v3_crop_robust + a paired-crop angle consistency term (training_common.crop_consistency_loss). Each real training frame is also re-cropped at an independent random size; the loss pulls the two angle outputs together. ft_016 (finetune_v3 recipe) still fails the crop-robustness gate on the frozen v004 holdout: full-crop bias +6.7 deg at -120..-100, +5.7 at -60..-40, +4.6 at -40..-20, gain 0.90 (ft_014: +18.3, gain 0.81). p_recrop decorrelates crop scale from the angle in the data; this term penalises the dependence directly. With coordinate_angle_head + angle_detach the term reaches only the angle MLP (keypoint geometry, presence, view), never the heatmaps. Suggested by a co-author Kim (2026-11-16 meeting): encode the capture constraints as a loss regulariser.",
+  "_weight": "crop_consistency_weight is untuned. The loss reads in degrees (|gap| - huber/2): synth_017 starts at a ~14 deg mean gap, so 0.05 made it ~90% of the total loss in a smoke run. 0.01 keeps it comparable to the supervised terms. Sweep 0.005 / 0.01 / 0.03 and watch the logged gap= and the full-crop real-val MAE; a falling gap with rising recorded-crop MAE means the weight is too high (the angle collapsing toward a constant).",
+  "_gate": "After training: python scripts/evaluate_crop_robustness.py --model runs/<run>/artifacts/model.onnx --dataset datasets/real/v004_full  (must pass: |bias| <= 4 deg in every 20-deg bin with n >= 20, recorded AND full crops; retained gain >= 0.90). ft_014_epoch3 fails it.",
+  "_rotation": "p_recrop_align stays 0 until the runtime rotates its crop forearm-up (BlazePose Rec. 2). Set it to ~0.5 for that model and add aligned2.0 to the gate (--gate recorded,full,aligned2.0).",
+  "mode": "ft",
+  "structured_run": true,
+  "data_root": "datasets/synthetic/v007",
+  "real_data_root": "datasets/real/v004_full",
+  "resume_from": "runs/synth_018/checkpoints/last.pth",
+  "epochs": 20,
+  "learning_rate": 0.0001,
+  "heatmap_sigma": 1.5,
+  "dsnt_lambda": 0.5,
+  "pos_weight": 10.0,
+  "batch_size": 16,
+  "real_frac": 0.5,
+  "test_frac": 0.15,
+  "num_workers": 8,
+  "angle_loss_weight": 0.1,
+  "presence_loss_weight": 0.02,
+  "view_dropout": 0.15,
+  "ema_decay": 0.998,
+  "photometric_strength": 1.0,
+  "real_photometric_strength": 0.35,
+  "augment": {
+    "p_recrop": 0.8,
+    "p_recrop_full": 0.3,
+    "recrop_pad": [
+      1.3,
+      4.0
+    ],
+    "p_recrop_align": 0.0
+  },
+  "select_metric": "real_angle_mae_crop_robust",
+  "crop_consistency_weight": 0.01,
+  "crop_consistency_huber_deg": 2.0
+}

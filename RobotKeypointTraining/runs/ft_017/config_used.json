@@ -1,0 +1,87 @@
+{
+  "config": {
+    "decode": "softmax",
+    "presence_head": true,
+    "presence_loss_weight": 0.02,
+    "view_features": true,
+    "view_dropout": 0.15,
+    "angle_loss_weight": 0.1,
+    "angle_uncertainty": true,
+    "angle_nll_beta": 0.5,
+    "angle_detach": true,
+    "ema_decay": 0.999,
+    "_why": "2026-11-30 Quest 3 student distillation (handover/quest3-student-training). ~0.50 GMAC student: 16-ch stem + early pool, 32/64/96 stages, up 32, dec 48, head 24. Same contract and op families as ft_016_epoch1; trained from scratch by scripts/distill_student.py along the teacher's own recipe: phase synth = train.py synthetic recipe (configs/synth_v2.json LR/warmup/batch/AMP, 40 epochs like synth_017/018), phase ft = ft_016's runtime-crop fine-tune verbatim (6 epochs, crop-robust selection), with the frozen ft_016_epoch1 teacher distilled on the identical transformed batch.",
+    "mode": "ft",
+    "structured_run": true,
+    "data_root": "datasets/synthetic/v007",
+    "real_data_root": "datasets/real/v004_full",
+    "teacher_checkpoint": "exports/ft_016_epoch1/fine_tuned.pth",
+    "teacher_sha256": "4c86cf78d06236bab9ed1b1dd90a102968cc80d95824075b4bd61c8137ce1382",
+    "student_widths": "s050",
+    "input_size": 192,
+    "heatmap_size": 48,
+    "heatmap_sigma": 1.5,
+    "dsnt_lambda": 0.5,
+    "pos_weight": 10.0,
+    "augment": {
+      "p_recrop": 0.8,
+      "p_recrop_full": 0.3,
+      "recrop_pad": [
+        1.3,
+        4.0
+      ],
+      "p_recrop_align": 0.0,
+      "p_recrop_runtime": 0.3,
+      "runtime_tracked_share": 0.7,
+      "runtime_window_half_deg": [
+        15.0,
+        70.0
+      ],
+      "runtime_centre_err_deg": 10.0,
+      "runtime_tracked_pad": [
+        1.5,
+        2.0
+      ],
+      "runtime_window_p_still": 0.7
+    },
+    "phases": {
+      "synth": {
+        "epochs": 40,
+        "learning_rate": 0.004,
+        "warmup_epochs": 4,
+        "batch_size": 128,
+        "weight_decay": 1e-05,
+        "use_amp": true,
+        "ema_decay": 0.999,
+        "num_workers": 12,
+        "photometric_strength": 1.0
+      },
+      "ft": {
+        "epochs": 6,
+        "learning_rate": 0.0001,
+        "batch_size": 16,
+        "real_frac": 0.5,
+        "test_frac": 0.15,
+        "ema_decay": 0.998,
+        "num_workers": 8,
+        "photometric_strength": 1.0,
+        "real_photometric_strength": 0.35,
+        "select_metric": "real_angle_mae_crop_robust"
+      }
+    },
+    "distill": {
+      "hm": 1.0,
+      "kl": 0.02,
+      "kl_temperature": 1.0,
+      "kp": 0.25,
+      "angle": 0.1,
+      "angle_huber_deg": 2.0,
+      "sigma": 0.01
+    },
+    "run_dir": "runs/ft_017",
+    "resume_from": "exports/ft_016_epoch1/fine_tuned.pth"
+  },
+  "script": "distill_student.py",
+  "teacher_sha256": "4c86cf78d06236bab9ed1b1dd90a102968cc80d95824075b4bd61c8137ce1382",
+  "best_ft_epoch": 3
+}

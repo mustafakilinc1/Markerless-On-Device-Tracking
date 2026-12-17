@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.Rendering;
 using UnityEngine.UI;
 using TMPro;
 
@@ -58,6 +59,11 @@ namespace Tracking
         private Image _tipMarkerImg;
         private Image _midMarkerImg;
         private Image _hingeMarkerImg;
+        private Material _overlayMaterial;
+
+        // Overlay queue, after all transparents and after the splat composite (which runs
+        // before transparents), so nothing in the scene can draw over the panel.
+        private const int OverlayRenderQueue = (int)RenderQueue.Overlay + 100;
 
         private const float CanvasScale = 0.0005f;           // 1 canvas px = 0.5 mm
         private static readonly Vector2 PanelSize = new Vector2(820f, 430f);
@@ -131,6 +137,8 @@ namespace Tracking
                 forearmDetector.OnForearmDetected -= OnForearmDetected;
             if (toggleButton != null)
                 toggleButton.onClick.RemoveListener(ToggleOverlay);
+            if (_overlayMaterial != null)
+                Destroy(_overlayMaterial);
         }
 
         private void Update()
@@ -269,7 +277,8 @@ namespace Tracking
                 ? $"tip <color=#22ff22>{det.TipConfidence:F2}</color>  " +
                   $"mid <color=#3388ff>{det.MidConfidence:F2}</color>  " +
                   $"hinge <color=#ff4444>{det.HingeConfidence:F2}</color>  " +
-                  $"{det.DetectionTimeMs:F0}ms\n" +
+                  $"{det.DetectionTimeMs:F0}ms/{det.DetectionFrames}f  " +
+                  $"e2e {det.CaptureToResultMs:F0}ms\n" +
                   (det.ModelAngleValid
                       ? $"NN angle <color=#22ff22>{det.ModelAngleDeg:F1}°</color>  c {det.ModelAngleConfidence:F2}\n"
                       : "NN angle unavailable\n") +
@@ -321,7 +330,14 @@ namespace Tracking
                 ? $"\n{visionBleCalibrator.HudStatus}"
                 : "";
 
-            _statusText.text = line1 + line2 + line3 + line4 + line5;
+            // Session A/B condition (TrackingSessionConditions): the operator cycles it with the
+            // left Y button and needs to see which block they are in.
+            string label = TrackingSessionConditions.ActiveLabel;
+            string line6 = label != "-" && label != TrackingSessionConditions.SceneLabel
+                ? $"\ncondition <color=#ffdd22>{label}</color>"
+                : "";
+
+            _statusText.text = line1 + line2 + line3 + line4 + line5 + line6;
         }
 
         /// <summary>Compact per-flag trust readout: green letter = flag set, dim = clear.
@@ -417,6 +433,14 @@ namespace Tracking
                 _cropView.uvRect = new Rect(0f, 1f, 1f, -1f);
                 _heatmapView.uvRect = new Rect(0f, 1f, 1f, -1f);
             }
+
+            // Draw on top of everything. The panel floats 0.9 m ahead, which is often behind
+            // the virtual patient, and world-space UI depth-tests against the scene by default.
+            _overlayMaterial = new Material(Canvas.GetDefaultCanvasMaterial()) { name = "TrackingDebugOverlay" };
+            _overlayMaterial.SetInt("unity_GUIZTestMode", (int)CompareFunction.Always);
+            _overlayMaterial.renderQueue = OverlayRenderQueue;
+            foreach (var graphic in root.GetComponentsInChildren<Graphic>(true))
+                graphic.material = _overlayMaterial;
 
             root.SetActive(false); // ShowOverlay applies the real state in Start
         }

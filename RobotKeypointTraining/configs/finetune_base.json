@@ -1,7 +1,7 @@
 {
   "mode": "ft",
   "structured_run": true,
-  "data_root": "datasets/synthetic/v001",
+  "data_root": "datasets/synthetic/v007",
   "real_data_root": "datasets/real/v001",
   "epochs": 20,
   "learning_rate": 0.0001,

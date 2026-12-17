@@ -63,7 +63,7 @@ public class TelemetrySplatAvatarController : MonoBehaviour, ISplatOffsetControl
     public float maxAngleLimit = 90f;
 
     [Header("Smoothing (Anti-Jitter)")]
-    [Tooltip("Exponential smoothing factor. Higher values are faster/more responsive, lower values are smoother but add lag. Set to 0 for instant snap.")]
+    [Tooltip("Exponential smoothing factor. Higher values are faster/more responsive, lower values are smoother but add lag. Set to 0 for instant snap. Applies only to the Simulated source: the BLE hinge is unsmoothed (lead compensation still applies) and vision is smoothed by the One-Euro prefilter in KalmanPoseFusion.")]
     [Range(0f, 50f)]
     public float smoothingFactor = 15f;
 
@@ -80,6 +80,14 @@ public class TelemetrySplatAvatarController : MonoBehaviour, ISplatOffsetControl
 
     [Tooltip("Simulated angle to test the joint articulation. Slider range follows Min/Max Angle Limit above.")]
     public float simulatedAngle = 0f;
+
+    [Header("BLE Lead Compensation")]
+    [Tooltip("BLE branch only: drive the avatar from the BLE Kalman predictor (BleHingePredictor) " +
+             "evaluated bleLeadSec ahead of now, instead of the raw latest sample, so the virtual " +
+             "limb is not behind the real one. Off = unchanged behaviour. Smoothing still applies.")]
+    public bool bleLeadCompensation = false;
+    [Tooltip("How far ahead of now to evaluate the BLE prediction (s).")]
+    [Range(0f, 0.15f)] public float bleLeadSec = 0.03f;
 
     [Header("Diagnostics (Read-Only)")]
     [SerializeField] private float rawSensorAngle = 0f;
@@ -102,14 +110,21 @@ public class TelemetrySplatAvatarController : MonoBehaviour, ISplatOffsetControl
     private Vector3 _initialLocalPos;
     private Vector3 _initialLocalRot;
 
+    [Tooltip("Namespaces the saved PlayerPrefs offsets. They are expressed in the hinge " +
+             "transform's authored frame, so they only fit the asset and hierarchy they were " +
+             "saved against. Change it when the arm geometry changes. Empty = original keys.")]
+    [SerializeField] private string calibrationProfile = "";
+
     // Keys for PlayerPrefs
-    private const string PrefsPosX = "MRTrainer.SplatForearm.PosX";
-    private const string PrefsPosY = "MRTrainer.SplatForearm.PosY";
-    private const string PrefsPosZ = "MRTrainer.SplatForearm.PosZ";
-    private const string PrefsRotX = "MRTrainer.SplatForearm.RotX";
-    private const string PrefsRotY = "MRTrainer.SplatForearm.RotY";
-    private const string PrefsRotZ = "MRTrainer.SplatForearm.RotZ";
-    private const string PrefsSaved = "MRTrainer.SplatForearm.Saved";
+    private string PrefsRoot => string.IsNullOrEmpty(calibrationProfile)
+        ? "MRTrainer.SplatForearm." : $"MRTrainer.SplatForearm.{calibrationProfile}.";
+    private string PrefsPosX => PrefsRoot + "PosX";
+    private string PrefsPosY => PrefsRoot + "PosY";
+    private string PrefsPosZ => PrefsRoot + "PosZ";
+    private string PrefsRotX => PrefsRoot + "RotX";
+    private string PrefsRotY => PrefsRoot + "RotY";
+    private string PrefsRotZ => PrefsRoot + "RotZ";
+    private string PrefsSaved => PrefsRoot + "Saved";
 
     public Vector3 PositionOffset
     {
@@ -146,6 +161,29 @@ public class TelemetrySplatAvatarController : MonoBehaviour, ISplatOffsetControl
         }
     }
 
+    private static TelemetrySplatAvatarController _active;
+
+    /// <summary>
+    /// The rig driver the tracking pipeline is pointed at. Set by <see cref="LimbRigManager"/>;
+    /// when unset (single-rig scenes) falls back to the first controller in the scene, which is
+    /// exactly what the old FindFirstObjectByType sites returned.
+    /// </summary>
+    public static TelemetrySplatAvatarController Active
+    {
+        get
+        {
+            if (_active == null) _active = FindFirstObjectByType<TelemetrySplatAvatarController>();
+            return _active;
+        }
+        set => _active = value;
+    }
+
+    /// <summary>
+    /// False while the other limb is being tracked: this controller then ignores BLE, vision and
+    /// simulated input and holds its current pose (offsets are still applied). Default true.
+    /// </summary>
+    public bool IsActiveRig { get; set; } = true;
+
     private bool isSubscribed = false;
     private KalmanPoseFusion _kalmanFusion;          // Phase 3+5 replacement
     private BleTrackingController _bleTracking;
@@ -172,7 +210,13 @@ public class TelemetrySplatAvatarController : MonoBehaviour, ISplatOffsetControl
     public bool BleHingeDriveEnabled
     {
         get => bleHingeDriveEnabled;
-        set => bleHingeDriveEnabled = value;
+        set
+        {
+            bleHingeDriveEnabled = value;
+            // Stopping BLE tracking makes the last reading stale at once, so nothing
+            // that checks HasFreshBleData keeps using it for bleStaleTimeout seconds.
+            if (!value) _lastBleTime = float.NegativeInfinity;
+        }
     }
 
     /// <summary>True when a BLE packet arrived within <c>bleStaleTimeout</c> seconds.</summary>
@@ -370,7 +414,7 @@ public class TelemetrySplatAvatarController : MonoBehaviour, ISplatOffsetControl
         // KalmanPoseFusion publishes from LateUpdate, after this controller's
         // Update has already run. Apply the new visual angle immediately so the
         // renderer does not display the previous frame's EKF state.
-        if (!isActiveAndEnabled || SelectHingeSource() != HingeSource.VisionFused)
+        if (!IsActiveRig || !isActiveAndEnabled || SelectHingeSource() != HingeSource.VisionFused)
             return;
 
         ActiveHingeSource = HingeSource.VisionFused;
@@ -381,9 +425,12 @@ public class TelemetrySplatAvatarController : MonoBehaviour, ISplatOffsetControl
 
     private void OnBluetoothDataReceived(ArmSensorData data)
     {
+        if (!IsActiveRig) return; // the BLE link belongs to the other limb now
         rawSensorAngle = data.flexAngle;
         _lastBleTime = Time.time;
-        _lastBleRealtimeTime = Time.realtimeSinceStartup;
+        _lastBleRealtimeTime = HM10BluetoothManager.Instance != null
+            ? HM10BluetoothManager.Instance.LastMeasurementRealtime
+            : Time.realtimeSinceStartup;
     }
 
     private void Update()
@@ -399,7 +446,7 @@ public class TelemetrySplatAvatarController : MonoBehaviour, ISplatOffsetControl
 
         // ── Keyboard shortcuts ────────────────────────────────────
         var kb = Keyboard.current;
-        if (kb != null)
+        if (kb != null && IsActiveRig)
         {
             if (kb.spaceKey.wasPressedThisFrame)
             {
@@ -428,6 +475,14 @@ public class TelemetrySplatAvatarController : MonoBehaviour, ISplatOffsetControl
             }
         }
 
+        if (!IsActiveRig)
+        {
+            // Hold the last pose; keep applying offsets so calibration still moves the splat.
+            ActiveHingeSource = HingeSource.None;
+            ApplyJointRotation();
+            return;
+        }
+
         // ── Decide which input drives the joint this frame ────────
         ActiveHingeSource = SelectHingeSource();
 
@@ -452,7 +507,12 @@ public class TelemetrySplatAvatarController : MonoBehaviour, ISplatOffsetControl
                 BleMappingParams mapping = CurrentBleMapping;
                 targetCalibratedAngle = BleAngleMapping.ToModelSpaceClamped(
                     rawSensorAngle, in mapping);
-                SmoothTowardTarget();
+                if (bleLeadCompensation && BleHingePredictor.Instance != null
+                    && BleHingePredictor.Instance.TryPredictAt(
+                        Time.realtimeSinceStartup + bleLeadSec, out float leadAngle, out _, out _))
+                    targetCalibratedAngle = Mathf.Clamp(leadAngle, minAngleLimit, maxAngleLimit);
+                // BLE is deliberately unsmoothed (smoothing added ~75 ms display lag).
+                currentInterpolatedAngle = targetCalibratedAngle;
                 break;
 
             case HingeSource.Simulated:
@@ -499,8 +559,9 @@ public class TelemetrySplatAvatarController : MonoBehaviour, ISplatOffsetControl
     }
 
     /// <summary>
-    /// Exponential approach toward <c>targetCalibratedAngle</c>. Used by the raw sources
-    /// (BLE, simulation); the EKF-fused source is already filtered and skips this.
+    /// Exponential approach toward <c>targetCalibratedAngle</c>. Used only by the Simulated
+    /// source; BLE is unsmoothed (lead compensation still applies) and the vision-fused source
+    /// is already filtered (One-Euro prefilter in KalmanPoseFusion).
     /// </summary>
     private void SmoothTowardTarget()
     {

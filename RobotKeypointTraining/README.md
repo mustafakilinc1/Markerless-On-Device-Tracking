@@ -2,7 +2,14 @@
 
 This repository trains the markerless keypoint heatmap network used by the MR Neuro Exam
 Task Trainer. It supports legacy hand-runs and reproducible train → evaluate → improve loops
-on the the institutional HPC cluster.
+on the institutional HPC cluster.
+
+## What is included in this artifact
+
+- Code, configs and cluster templates for the synthetic training, real fine-tune and student distillation stages.
+- Run records (config, metrics, gate results, plans) for the deployed teacher `runs/ft_016` and the students `runs/ft_017` and `runs/ft_018`, and their ONNX exports with provenance manifests in `exports/`.
+- The headless Python/gsplat dataset generator in `generator/`. No deployed model was trained on its output.
+- Not included: dataset images and labels, PyTorch checkpoints, per-run code snapshots and job scripts, and the run record of `synth_018`, the synthetic parent of `ft_016`.
 
 ## Repository contract
 
@@ -11,7 +18,7 @@ datasets/                    Versioned data, shared by every iteration
   synthetic/v001/
   real/v001/
 configs/                     Shared base configs and the frozen evaluation gate
-cluster/                     ICC Slurm templates and node-local staging helper
+cluster/                     HPC Slurm templates and node-local staging helper
 scripts/                     Canonical source code and workflow utilities
 runs/
   EVALUATIONS.md             Generated master comparison

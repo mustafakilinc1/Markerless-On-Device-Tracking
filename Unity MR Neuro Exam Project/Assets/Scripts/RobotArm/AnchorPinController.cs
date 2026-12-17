@@ -60,6 +60,8 @@ public class AnchorPinController : MonoBehaviour
 
     private void OnPinPressed(InputAction.CallbackContext ctx)
     {
+        // The vision sweep calibration owns right-A while it runs (its last press must not pin the anchors).
+        if (VisionSweepCalibrator.ClaimsRightPrimary) return;
         if (anchorManager == null)
             anchorManager = SpatialAnchorManager.Instance;
 

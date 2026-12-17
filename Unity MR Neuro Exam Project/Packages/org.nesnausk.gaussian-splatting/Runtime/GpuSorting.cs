@@ -32,6 +32,9 @@ namespace GaussianSplatting.Runtime
         public struct Args
         {
             public uint             count;
+            // Number of low key bits to sort on; 0 means all 32. Must be a multiple of 16 so the
+            // pass count stays even and the sorted result ends up back in the input buffers.
+            public uint             keyBits;
             public GraphicsBuffer   inputKeys;
             public GraphicsBuffer   inputValues;
             public SupportResources resources;
@@ -172,8 +175,11 @@ namespace GaussianSplatting.Runtime
             cmd.SetComputeBufferParam(m_CS, m_kernelInitDeviceRadixSort, "b_globalHist", args.resources.globalHistBuffer);
             cmd.DispatchCompute(m_CS, m_kernelInitDeviceRadixSort, 4, 1, 1);
 
+            uint keyBits = args.keyBits == 0 ? 32u : args.keyBits;
+            Assert.IsTrue(keyBits <= 32 && keyBits % (2 * DEVICE_RADIX_SORT_BITS) == 0);
+
             // Execute the sort algorithm in 8-bit increments
-            for (constants.radixShift = 0; constants.radixShift < 32; constants.radixShift += DEVICE_RADIX_SORT_BITS)
+            for (constants.radixShift = 0; constants.radixShift < keyBits; constants.radixShift += DEVICE_RADIX_SORT_BITS)
             {
                 cmd.SetComputeIntParam(m_CS, "e_radixShift", (int)constants.radixShift);
 

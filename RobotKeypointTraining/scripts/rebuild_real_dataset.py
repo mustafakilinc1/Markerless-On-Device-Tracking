@@ -171,8 +171,15 @@ class FrameGeometry:
         self.pivot = np.array([label["hinge_pivot_local"][k] for k in "xyz"])
         self.axis = np.array([label["hinge_axis_local"][k] for k in "xyz"])
         self.hinge_deg = float(label["hinge_angle_degrees"])
-        self.forearm_offset = euler_to_matrix(
-            [label["forearm_rotation_offset"][k] for k in "xyz"])
+        # The runtime applies Euler(authoredZero + offset) * Inverse(Euler(authoredZero)),
+        # which equals Euler(offset) only for an identity authored zero. Labels written
+        # since 2026-10-13 carry that exact quaternion; an all-zero value means absent.
+        delta = label.get("forearm_rotation_offset_delta")
+        if delta and any(abs(float(delta[k])) > 1e-9 for k in "xyzw"):
+            self.forearm_offset = quat_to_matrix([float(delta[k]) for k in "xyzw"])
+        else:
+            self.forearm_offset = euler_to_matrix(
+                [label["forearm_rotation_offset"][k] for k in "xyz"])
         self.world_to_cam = np.linalg.inv(
             np.array(label["camera_to_world_m"], dtype=float).reshape(4, 4))
         self.locals = {
@@ -501,6 +508,14 @@ def run_rebuild(source: Path, dest: Path, sensor: tuple[int, int],
                 qa_samples: int, qa_ack: bool) -> None:
     session = json.loads((source / "session.json").read_text(encoding="utf-8"))
     legacy = legacy_frame_intrinsics(session)
+    # The correction below assumes the pre-2026-08-19 anisotropic squash (fy = fx * 0.75
+    # at 1280x960). Applied to a session captured after the fix it would CORRUPT correct
+    # intrinsics, so refuse; fresh sessions go through ingest_real_sessions.py instead.
+    if abs(legacy.fx - legacy.fy) < 1e-3 * legacy.fx:
+        raise SystemExit(
+            f"{source.name}: intrinsics are already isotropic (fx={legacy.fx:.3f}, "
+            f"fy={legacy.fy:.3f}) - this session was captured after the fix and must not be "
+            "'corrected'. Use scripts/ingest_real_sessions.py for new captures.")
     corrected = scale_to_frame(unscale_legacy(legacy, sensor),
                                legacy.width, legacy.height)
     cfg = CropConfig(session)

@@ -82,8 +82,8 @@ public class TrainingSetupEditor : Editor
         generator.hingeController = hingeController;
         generator.trackingRig = rig;
         generator.renderCamera = Camera.main != null ? Camera.main : Object.FindFirstObjectByType<Camera>();
-        generator.backgroundFolder = @"D:\Unity\RobotKeypointTraining\data\backgrounds";
-        generator.outputRoot = @"D:\Unity\RobotKeypointTraining\data";
+        generator.backgroundFolder = @"D:\data\RobotKeypointTraining\data\backgrounds";
+        generator.outputRoot = @"D:\data\RobotKeypointTraining\data";
         generator.totalFrames = 2000;
 
         EditorUtility.SetDirty(generator);

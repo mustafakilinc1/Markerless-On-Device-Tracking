@@ -140,9 +140,21 @@ namespace Tracking
                 return;
             }
 
-            if (!forearmDetector.RefreshKinematicPoseFromAlignedForearm())
+            // Confirm exactly the pose the preview is drawing. With vision tracking on, that
+            // is the fused prior pose (RefreshKinematicPoseFromAlignedForearm deliberately
+            // refuses in vision mode), so confirming used to fail there — and Calibrate
+            // Vision, which needs both vision tracking and a confirmed alignment, was then
+            // only reachable by confirming first in BLE-only mode.
+            bool visionOwnsPose = _poseFusion != null && _poseFusion.IsVisionTracking;
+            bool poseReady = visionOwnsPose
+                ? forearmDetector.TryGetPriorPose(out _, out _, out _)
+                    && forearmDetector.TryGetLabelHinge(out _, out _)
+                : forearmDetector.RefreshKinematicPoseFromAlignedForearm();
+            if (!poseReady)
             {
-                Debug.LogWarning("[AlignmentVerifier] No fresh BLE-driven aligned forearm pose — cannot confirm alignment.");
+                Debug.LogWarning(visionOwnsPose
+                    ? "[AlignmentVerifier] No valid fused pose with fresh BLE — cannot confirm alignment."
+                    : "[AlignmentVerifier] No fresh BLE-driven aligned forearm pose — cannot confirm alignment.");
                 RefreshLabels();
                 return;
             }

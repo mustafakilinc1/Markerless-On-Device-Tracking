@@ -20,6 +20,29 @@
 //     [0xA5] [0x5A] [float32 little-endian (IEEE-754)]
 //   Total = 6 bytes per packet.  The Java bridge hex-encodes the
 //   raw bytes and forwards them as a string so C# can decode.
+//
+// FRAMING NOTE (2026-12):
+//   The HM-10 does not keep firmware frames intact per notification
+//   (frames split/straddle notifications). FrameAssembler reassembles
+//   the byte stream and only whole 6/12-byte frames reach C#. The
+//   "|count" suffix now counts decoded frames, not notifications.
+//
+// EVERY-FRAME DELIVERY (2026-12-11):
+//   The flush thread used to forward only the LATEST frame per 16 ms
+//   flush. Notifications arrive in bursts once per BLE connection event
+//   (~28 ms on the HM-10 link), so C# saw ~35 frames/s out of ~300/s
+//   decoded here (the "300 Hz looks like 30-40 Hz" report). Now every
+//   decoded frame is queued with a receive time and the flush thread
+//   sends them all as one batch message:
+//     "F~t;F~t;...|count|flushNs"
+//   F = frame hex (or legacy CSV line), t = estimated receive time in
+//   SystemClock.elapsedRealtimeNanos, count = cumulative decoded frames,
+//   flushNs = elapsedRealtimeNanos at send. Frames that shared one
+//   notification are spread evenly over the gap since the previous
+//   notification so their times are strictly increasing. Real sample
+//   times still need the stamped A5 5B frame (device µs clock).
+//   The connection is also asked for CONNECTION_PRIORITY_HIGH, which
+//   shortens the connection interval and therefore the burst latency.
 // ──────────────────────────────────────────────────────────────
 
 import android.bluetooth.BluetoothAdapter;
@@ -39,6 +62,7 @@ import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.content.Context;
 import android.os.ParcelUuid;
+import android.os.SystemClock;
 import android.util.Log;
 
 import com.unity3d.player.UnityPlayer;
@@ -46,8 +70,8 @@ import com.unity3d.player.UnityPlayer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Singleton Java bridge for BLE operations on Android / Quest 3.
@@ -55,11 +79,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * Called from C# via {@code AndroidJavaObject} / {@code AndroidJavaClass}.
  * Sends results back via {@code UnityPlayer.UnitySendMessage}.
  * <p>
- * <b>1 kHz buffering:</b> The peripheral sends notifications every 1 ms.
- * Rather than calling UnitySendMessage per notification (which would
- * overwhelm Unity's main-thread marshaling), we atomically store the
- * latest value and a packet counter.  A background timer thread flushes
- * the latest value to Unity at ~60 Hz.
+ * <b>Buffering:</b> notifications arrive in bursts at kHz-class rates. Rather
+ * than calling UnitySendMessage per notification, decoded frames are queued
+ * with a receive time and a background thread forwards ALL of them to Unity
+ * in batched messages every ~16 ms (see EVERY-FRAME DELIVERY above).
  */
 public class BLEBridge {
 
@@ -91,12 +114,32 @@ public class BLEBridge {
     private BluetoothLeScanner  mScanner;
     private BluetoothGatt       mGatt;
 
-    // ── 1 kHz buffering fields ──────────────────────────────────
-    /** Latest BLE value (lock-free). Null when nothing pending. */
-    private final AtomicReference<String> mLatestValue = new AtomicReference<>(null);
-    /** Total notifications received since connection (for rate monitoring). */
+    // ── Every-frame buffering fields ────────────────────────────
+    /** One decoded frame (hex or CSV line) with its estimated receive time. */
+    private static final class PendingFrame {
+        final String value; final long timeNs;
+        PendingFrame(String value, long timeNs) { this.value = value; this.timeNs = timeNs; }
+    }
+    /** Frames decoded but not yet forwarded to Unity (oldest first). */
+    private final ConcurrentLinkedQueue<PendingFrame> mPending = new ConcurrentLinkedQueue<>();
+    /** Approximate queue length (ConcurrentLinkedQueue.size() is O(n)). */
+    private final AtomicInteger mPendingCount = new AtomicInteger(0);
+    /** Queue cap: ~13 s at 300 Hz. Oldest frames are dropped beyond it (Unity stalled). */
+    private static final int MAX_PENDING = 4096;
+    /** Frames dropped because the queue was full (diagnostics). */
+    private final AtomicInteger mQueueDropped = new AtomicInteger(0);
+    /** Frames per flush message cap, so one UnitySendMessage string stays small. */
+    private static final int MAX_FRAMES_PER_MESSAGE = 512;
+    /** elapsedRealtimeNanos of the previous notification (0 = none yet). */
+    private long mLastNotifyNs;
+    /** Total complete sensor FRAMES decoded since connection (for rate monitoring;
+     *  forwarded to C# as the "|count" suffix). */
     private final AtomicInteger mPacketCount = new AtomicInteger(0);
-    /** Background thread that flushes mLatestValue to Unity. */
+    /** Raw BLE notifications since connection (diagnostics only). */
+    private final AtomicInteger mNotifyCount = new AtomicInteger(0);
+    /** Reassembles A5 5A / A5 5B frames across notification boundaries. */
+    private final FrameAssembler mFramer = new FrameAssembler();
+    /** Background thread that flushes queued frames to Unity. */
     private Thread mFlushThread;
     private volatile boolean mFlushRunning;
 
@@ -226,6 +269,15 @@ public class BLEBridge {
             // Enable local notifications
             gatt.setCharacteristicNotification(ch, true);
 
+            // Shorter connection interval = smaller, more frequent notification
+            // bursts (lower latency). A request only; the peripheral may refuse.
+            try {
+                boolean ok = gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
+                Log.i(TAG, "requestConnectionPriority(HIGH) -> " + ok);
+            } catch (Exception e) {
+                Log.w(TAG, "requestConnectionPriority failed: " + e.getMessage());
+            }
+
             // Write to CCCD to enable remote notifications
             BluetoothGattDescriptor desc = ch.getDescriptor(CCCD_UUID);
             if (desc != null) {
@@ -233,8 +285,12 @@ public class BLEBridge {
                 gatt.writeDescriptor(desc);
             }
 
-            // Reset packet counter and start the flush thread
+            // Reset counters + reassembly buffer and start the flush thread
             mPacketCount.set(0);
+            mNotifyCount.set(0);
+            mQueueDropped.set(0);
+            mLastNotifyNs = 0;
+            mFramer.reset();
             startFlushThread();
 
             Log.i(TAG, "onServicesDiscovered: FFE1 notifications enabled, flush thread started");
@@ -246,21 +302,35 @@ public class BLEBridge {
                                             BluetoothGattCharacteristic ch) {
             byte[] val = ch.getValue();
             if (val != null && val.length > 0) {
-                // Hex-encode raw bytes since the robot sends binary
-                // framed data (0xA5 0x5A + IEEE-754 float), not ASCII.
-                // The flush thread will forward this to C# for decoding.
-                String hex = bytesToHex(val);
-                mLatestValue.set(hex);
-                int n = mPacketCount.incrementAndGet();
+                // The HM-10 is a UART→BLE bridge: it does NOT preserve the
+                // firmware's frame boundaries, so one notification can hold
+                // half a frame, or the tail of one frame plus the head of the
+                // next ("...A041A55A00..."). Reassemble the byte stream and
+                // forward only whole frames (hex-encoded) to C#.
+                int n = mNotifyCount.incrementAndGet();
+                long now = SystemClock.elapsedRealtimeNanos();
+                List<String> frames = mFramer.push(val);
+                int k = frames.size();
+                if (k > 0) {
+                    // Spread this notification's frames over the gap since the
+                    // previous notification (capped at 20 ms/frame); the last
+                    // frame keeps the receive time.
+                    long gap = mLastNotifyNs == 0 ? 0 : now - mLastNotifyNs;
+                    long step = Math.min(gap / k, 20_000_000L);
+                    for (int j = 0; j < k; j++) enqueue(frames.get(j), now - (long) (k - 1 - j) * step);
+                }
+                mLastNotifyNs = now;
 
-                // Log the raw notification length + hex so mis-framing is
-                // diagnosable. The C# parser assumes EXACTLY 6 bytes (12 hex
-                // chars); HM-10 modules can coalesce/split UART data across
-                // notifications, so capturing the true length here is essential.
-                // Throttled: first 10 notifications, then ~2 Hz.
+                // Throttled diagnostics: first 10 notifications, then ~2 Hz.
                 if (n <= 10 || n % 500 == 0) {
                     Log.i(TAG, "onCharacteristicChanged #" + n
-                            + " len=" + val.length + " hex=" + hex);
+                            + " len=" + val.length + " hex=" + bytesToHex(val)
+                            + " frames=" + mPacketCount.get()
+                            + " resyncBytes=" + mFramer.discardedBytes
+                            + " rejected=" + mFramer.rejectedFrames
+                            + " textLines=" + mFramer.textLines
+                            + " queued=" + mPendingCount.get()
+                            + " queueDropped=" + mQueueDropped.get());
                 }
             }
         }
@@ -306,8 +376,8 @@ public class BLEBridge {
     // ═════════════════════════════════════════════════════════════
 
     /**
-     * Starts a background thread that polls {@link #mLatestValue} and
-     * forwards the most recent BLE value to Unity at ~60 Hz.
+     * Starts a background thread that drains {@link #mPending} and
+     * forwards every queued frame to Unity in batches (~60 messages/s).
      * This decouples the 1 kHz BLE callback rate from UnitySendMessage.
      */
     private void startFlushThread() {
@@ -315,13 +385,23 @@ public class BLEBridge {
         mFlushRunning = true;
         mFlushThread = new Thread(() -> {
             Log.i(TAG, "Flush thread started (interval=" + FLUSH_INTERVAL_MS + "ms)");
+            StringBuilder sb = new StringBuilder(16 * 1024);
             while (mFlushRunning) {
-                // Atomically grab and clear the latest value
-                String value = mLatestValue.getAndSet(null);
-                if (value != null) {
-                    // Append packet count so C# can monitor throughput
-                    int count = mPacketCount.get();
-                    send("OnDataReceived", value + "|" + count);
+                // Forward EVERY queued frame (oldest first), in batches.
+                while (mPendingCount.get() > 0) {
+                    sb.setLength(0);
+                    int taken = 0;
+                    PendingFrame f;
+                    while (taken < MAX_FRAMES_PER_MESSAGE && (f = mPending.poll()) != null) {
+                        mPendingCount.decrementAndGet();
+                        if (taken > 0) sb.append(';');
+                        sb.append(f.value).append('~').append(f.timeNs);
+                        taken++;
+                    }
+                    if (taken == 0) break;
+                    sb.append('|').append(mPacketCount.get())
+                      .append('|').append(SystemClock.elapsedRealtimeNanos());
+                    send("OnDataReceived", sb.toString());
                 }
                 try {
                     Thread.sleep(FLUSH_INTERVAL_MS);
@@ -342,7 +422,16 @@ public class BLEBridge {
             try { mFlushThread.join(200); } catch (InterruptedException ignored) { }
             mFlushThread = null;
         }
-        mLatestValue.set(null);
+        mPending.clear();
+        mPendingCount.set(0);
+    }
+
+    private void enqueue(String value, long timeNs) {
+        mPending.add(new PendingFrame(value, timeNs));
+        if (mPendingCount.incrementAndGet() > MAX_PENDING && mPending.poll() != null) {
+            mPendingCount.decrementAndGet();
+            mQueueDropped.incrementAndGet();
+        }
     }
 
     /**
@@ -368,6 +457,183 @@ public class BLEBridge {
         ch.setValue(data.getBytes());
         mGatt.writeCharacteristic(ch);
         Log.d(TAG, "sendData: " + data);
+    }
+
+    // ═════════════════════════════════════════════════════════════
+    //  FRAME REASSEMBLY (byte stream → whole frames)
+    // ═════════════════════════════════════════════════════════════
+
+    /**
+     * Rolling byte buffer that scans for the frame headers and extracts
+     * whole frames regardless of how the HM-10 split them into notifications:
+     * <pre>
+     *   A5 5A [float32 LE]                                    (6 bytes)
+     *   A5 5B [float32 LE][uint16 seq LE][uint32 µs LE]      (12 bytes)
+     * </pre>
+     * A candidate whose angle is NaN/Inf or absurdly large is treated as a
+     * false header (the float bytes themselves can contain A5 5A) and the
+     * scan resumes one byte later. Called only from the GATT callback thread
+     * (plus reset on connect), so methods are synchronized for safety only.
+     * <p>
+     * <b>Legacy ASCII firmware</b> (pre-2026-05, e.g. "45.2,12.1,0.5\n") is
+     * also accepted: numeric CSV lines are forwarded as plain text, which
+     * C# ArmSensorData.TryParseCsv decodes. Lines split by '\n'/'\r'; until a
+     * terminator has ever been seen, notifications that are each a complete
+     * numeric CSV (two in a row) count as one line apiece (the old
+     * one-value-per-notification behaviour; the first one is dropped). Text decoding switches off for the connection once a binary
+     * frame has been seen, so stray float bytes can never fake a CSV line.
+     */
+    private final class FrameAssembler {
+        private static final int  CAPACITY = 256;
+        private static final byte H0 = (byte) 0xA5;
+        private static final byte H1_PLAIN = (byte) 0x5A;
+        private static final byte H1_STAMPED = (byte) 0x5B;
+        private static final int  LEN_PLAIN = 6;
+        private static final int  LEN_STAMPED = 12;
+        /** Plausibility bound; TTJOINT firmware legitimately drifts to ~-2e5. */
+        private static final float MAX_ABS_ANGLE = 1e7f;
+
+        private static final int  TEXT_CAPACITY = 128;
+        private final java.util.regex.Pattern csvLine = java.util.regex.Pattern.compile(
+                "\\s*[-+]?[0-9.]+(?:[eE][-+]?[0-9]+)?(?:\\s*,\\s*[-+]?[0-9.]+(?:[eE][-+]?[0-9]+)?){0,2}\\s*");
+
+        private final byte[] buf = new byte[CAPACITY];
+        private int len;
+        private final StringBuilder text = new StringBuilder();
+        private boolean sawBinary;
+        private boolean sawTerminator;
+        private int wholeStreak;
+        volatile long discardedBytes;
+        volatile long rejectedFrames;
+        volatile long textLines;
+
+        synchronized void reset() {
+            len = 0;
+            text.setLength(0);
+            sawBinary = false;
+            sawTerminator = false;
+            wholeStreak = 0;
+            discardedBytes = 0;
+            rejectedFrames = 0;
+            textLines = 0;
+        }
+
+        /**
+         * Appends a notification; returns EVERY whole binary frame it completed
+         * (hex, oldest first), else the legacy ASCII CSV lines, else empty.
+         */
+        synchronized List<String> push(byte[] data) {
+            List<String> out = new ArrayList<>(4);
+            pushBinary(data, out);
+            if (!out.isEmpty()) {
+                sawBinary = true;
+                text.setLength(0);
+                return out;
+            }
+            if (!sawBinary) pushText(data, out);
+            return out;
+        }
+
+        private void pushText(byte[] data, List<String> out) {
+            boolean hasTerminator = false;
+            for (byte b : data) if (b == '\n' || b == '\r') { hasTerminator = true; break; }
+
+            if (!hasTerminator && !sawTerminator) {
+                // Old firmware style: one value per notification, no newline.
+                // Trusted only after 2 consecutive whole-value notifications, so
+                // the first chunk of a newline-terminated stream ("45.2" of
+                // "45.2,12.1,0.5\n") is never mistaken for a complete value.
+                String whole = asciiOrNull(data);
+                if (whole != null && csvLine.matcher(whole).matches()) {
+                    if (++wholeStreak >= 2) {
+                        text.setLength(0);
+                        textLines++;
+                        mPacketCount.incrementAndGet();
+                        out.add(whole.trim());
+                        return;
+                    }
+                } else {
+                    wholeStreak = 0;
+                }
+            }
+            for (byte b : data) {
+                if (b == '\n' || b == '\r') {
+                    sawTerminator = true;
+                    if (text.length() > 0) {
+                        String line = text.toString();
+                        text.setLength(0);
+                        if (csvLine.matcher(line).matches()) {
+                            textLines++;
+                            mPacketCount.incrementAndGet();
+                            out.add(line.trim());
+                        }
+                    }
+                } else if (b >= 0x20 && b <= 0x7E && text.length() < TEXT_CAPACITY) {
+                    text.append((char) b);
+                } else {
+                    text.setLength(0);                        // binary noise / overflow
+                }
+            }
+        }
+
+        private String asciiOrNull(byte[] data) {
+            for (byte b : data) if (b < 0x20 || b > 0x7E) return null;
+            return new String(data, java.nio.charset.StandardCharsets.US_ASCII);
+        }
+
+        private void pushBinary(byte[] data, List<String> out) {
+            int off = 0;
+            while (off < data.length) {
+                int n = Math.min(CAPACITY - len, data.length - off);
+                System.arraycopy(data, off, buf, len, n);
+                len += n;
+                off += n;
+                extract(out);
+                if (len == CAPACITY) {
+                    // Nothing frame-like in a full buffer: keep the last byte
+                    // (it could be a header start) and drop the rest.
+                    discardedBytes += len - 1;
+                    buf[0] = buf[len - 1];
+                    len = 1;
+                }
+            }
+        }
+
+        private void extract(List<String> out) {
+            int i = 0;
+            while (i < len) {
+                if (buf[i] != H0) { i++; discardedBytes++; continue; }
+                if (i + 1 >= len) break;                      // need header byte 2
+                int frameLen;
+                if (buf[i + 1] == H1_PLAIN) frameLen = LEN_PLAIN;
+                else if (buf[i + 1] == H1_STAMPED) frameLen = LEN_STAMPED;
+                else { i++; discardedBytes++; continue; }
+                if (i + frameLen > len) break;                // wait for the rest
+                int bits = (buf[i + 2] & 0xFF)
+                        | (buf[i + 3] & 0xFF) << 8
+                        | (buf[i + 4] & 0xFF) << 16
+                        | (buf[i + 5] & 0xFF) << 24;
+                float angle = Float.intBitsToFloat(bits);
+                if (Float.isNaN(angle) || Float.isInfinite(angle)
+                        || Math.abs(angle) > MAX_ABS_ANGLE) {
+                    rejectedFrames++;
+                    discardedBytes++;
+                    i++;                                      // false header, rescan
+                    continue;
+                }
+                byte[] frame = new byte[frameLen];
+                System.arraycopy(buf, i, frame, 0, frameLen);
+                out.add(bytesToHex(frame));
+                mPacketCount.incrementAndGet();
+                i += frameLen;
+            }
+            // i = first byte not yet consumed; bytes before it that were not
+            // part of a frame are garbage. Compact the remainder to the front.
+            if (i > 0) {
+                System.arraycopy(buf, i, buf, 0, len - i);
+                len -= i;
+            }
+        }
     }
 
     // ═════════════════════════════════════════════════════════════

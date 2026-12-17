@@ -1,0 +1,90 @@
+{
+  "started_at": "2026-10-18T22:27:29.0623230Z",
+  "capture_session": "session_20261018_172729",
+  "device": "Oculus Quest 3",
+  "app_version": "1.0",
+  "schema_version": 3,
+  "alignment_confirmed_at_start": true,
+  "intrinsics": {
+    "fx": 865.6896,
+    "fy": 865.6896,
+    "cx": 634.1578,
+    "cy": 478.4144,
+    "width": 1280,
+    "height": 960
+  },
+  "crop": {
+    "hinge_range_deg": [
+      -140.0,
+      0.0
+    ],
+    "arc_samples": 10,
+    "crop_padding": 2.0,
+    "model_input_size": 192,
+    "half_side_floor_frac": 0.55
+  },
+  "capture": {
+    "jpeg_quality": 92,
+    "interval_s": 0.1,
+    "flip_vertically": false,
+    "readback_rows": "bottom_up",
+    "graphics_api": "Vulkan",
+    "uv_starts_at_top": true,
+    "editor": false
+  },
+  "forearm_rotation_offset": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": 0.0
+  },
+  "arm_geometry": {
+    "forearm_splat_asset": "robot_arm_150k_forearm",
+    "hinge_transform": "Forearm Hinge",
+    "tip_local": {
+      "x": 0.06,
+      "y": -1.66,
+      "z": 0.45
+    },
+    "elbow_local": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    "hinge_pivot_local": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    "hinge_axis_local": {
+      "x": 1.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    "base_scale": {
+      "x": 0.1391,
+      "y": 0.1391,
+      "z": 0.1391
+    }
+  },
+  "ble_calibration": {
+    "calibrated": true,
+    "raw_min_deg": 13.8654,
+    "raw_max_deg": 124.1441,
+    "raw_span_deg": 110.2787,
+    "angle_multiplier": -1.0,
+    "angle_offset": 13.86541,
+    "manual_offset_nudge_deg": 0.0,
+    "effective_angle_offset": 13.86541,
+    "revision": 1,
+    "invert_mapping": true,
+    "model_min_deg": -110.2787,
+    "model_max_deg": 0.0,
+    "sample_count": 1205,
+    "calibrated_at": "2026-10-18T22:23:12.4068590Z"
+  },
+  "vision_calibration": null,
+  "_source_dir": "C:\\Users\\anonuser\\RobotKeypointTraining\\datasets\\real\\real_captures_full_2026-10-18\\real_captures_full\\session_20261018_172729",
+  "_arm": "final_robot",
+  "_orientation": "probed",
+  "_unflipped": false
+}

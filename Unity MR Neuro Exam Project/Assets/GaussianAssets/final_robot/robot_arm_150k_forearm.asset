@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 33b71fae31e6c7d438e8566dc713e666, type: 3}
+  m_Name: robot_arm_150k_forearm
+  m_EditorClassIdentifier: GaussianSplatting::GaussianSplatting.Runtime.GaussianSplatAsset
+  m_FormatVersion: 20231020
+  m_SplatCount: 58814
+  m_BoundsMin: {x: -26.409697, y: -12.710117, z: -17.300997}
+  m_BoundsMax: {x: 7.6869974, y: 0.16497901, z: 3.2203312}
+  m_DataHash:
+    serializedVersion: 2
+    Hash: 09e2608863e129cdf795f40bd8445815
+  m_PosFormat: 0
+  m_ScaleFormat: 0
+  m_SHFormat: 0
+  m_ColorFormat: 0
+  m_PosData: {fileID: 4900000, guid: d14fcf8a83f26ca499adbc9b66742d84, type: 3}
+  m_ColorData: {fileID: 4900000, guid: 4406f7b63e7e88f4d88848d175a2cd81, type: 3}
+  m_OtherData: {fileID: 4900000, guid: 2b3121042548b3e4f99c2b1a1620c872, type: 3}
+  m_SHData: {fileID: 4900000, guid: 7b259d19818d6d1449946d593975c4d8, type: 3}
+  m_ChunkData: {fileID: 0}
+  m_Cameras: []

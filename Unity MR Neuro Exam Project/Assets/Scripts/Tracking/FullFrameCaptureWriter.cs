@@ -142,10 +142,10 @@ namespace Tracking
 
         private void WorkerLoop()
         {
+            // Runs until Dispose() completes adding and the queue is empty, so frames already
+            // queued at shutdown are still written rather than dropped.
             foreach (var job in _queue.GetConsumingEnumerable())
             {
-                if (!_running) break;
-
                 try
                 {
                     if (job.FlipVertically)
@@ -176,9 +176,17 @@ namespace Tracking
                     // Drawn AFTER the training image is encoded, so the overlay never
                     // contaminates the data — it mutates the buffer we are about to
                     // recycle anyway.
+                    //
+                    // The buffer is in encoder order (row 0 = image BOTTOM) while the overlay
+                    // and the labels are top-down, so it is drawn on a top-down view. Drawing
+                    // straight into the encoder-order buffer put every marker at H-1-y: the
+                    // markers then landed on the arm exactly when the training image was
+                    // upside-down against its labels, hiding the flip they exist to catch.
                     if (!string.IsNullOrEmpty(job.QaPath))
                     {
+                        FlipRowsInPlace(job.Rgba, job.Width, job.Height, 4);
                         DrawQaOverlay(job.Rgba, job.Width, job.Height, job.Qa);
+                        FlipRowsInPlace(job.Rgba, job.Width, job.Height, 4);
                         byte[] qaJpg = ImageConversion.EncodeArrayToJPG(
                             job.Rgba, GraphicsFormat.R8G8B8A8_UNorm,
                             (uint)job.Width, (uint)job.Height, 0, 80);
@@ -335,10 +343,10 @@ namespace Tracking
         }
 
         /// <summary>
-        /// AsyncGPUReadback hands back rows bottom-up; JPEG wants the first row to be the
-        /// top of the image. Flipping here rather than relying on the encoder's
-        /// interpretation keeps the orientation something we control and can verify
-        /// against the QA overlays.
+        /// Reverses row order. EncodeArrayToJPG writes buffer row 0 as the image BOTTOM
+        /// (Unity texture convention), so a readback only needs this when it arrives
+        /// top-down — ForearmKeypointDetector measures that per session rather than
+        /// assuming it. Also used to give the QA overlay a top-down view.
         /// </summary>
         private static void FlipRowsInPlace(byte[] data, int width, int height, int bytesPerPixel)
         {
@@ -359,12 +367,15 @@ namespace Tracking
         public void Dispose()
         {
             if (!_running) return;
-            _running = false;
+            _running = false; // TryEnqueue refuses from here on
 
+            // Drain what is already queued (at most queueDepth frames, whose labels were
+            // already counted) instead of abandoning it — that lost the tail of every session.
             _queue.CompleteAdding();
             // Bounded wait: a hung write must not block domain reload or app shutdown.
-            _worker?.Join(2000);
-            _queue.Dispose();
+            bool exited = _worker == null || _worker.Join(3000);
+            // Disposing the collection under a still-running consumer would throw on its thread.
+            if (exited) _queue.Dispose();
         }
     }
 }

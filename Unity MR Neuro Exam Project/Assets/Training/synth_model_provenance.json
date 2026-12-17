@@ -1,7 +1,0 @@
-{
-  "source_weights": "best.pth",
-  "source_weights_sha256": "9d1133532b5be5da",
-  "onnx_sha256": "23dc842bd6685a61",
-  "exported_at": "2026-08-18T05:50:47+00:00",
-  "num_keypoints": 3
-}

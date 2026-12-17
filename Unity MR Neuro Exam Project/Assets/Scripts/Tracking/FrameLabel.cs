@@ -11,10 +11,17 @@ using UnityEngine;
 public class KeypointLabel
 {
     public string name;
-    public int x;
-    public int y;
+    /// <summary>Sub-pixel position, top-down pixels of the labelled image. Floats since
+    /// 2026-10-14: integer rounding cost up to 0.5 px at 192 (2.5 px on a 960 crop), the
+    /// same order as the error budget. Readers already parse these as numbers.</summary>
+    public float x;
+    public float y;
     public float confidence; // 1.0 = fully visible, 0.0 = occluded/out of frame
     public bool visible;
+    /// <summary>Synthetic: the keypoint is inside the image but covered by a rendered
+    /// hand. It stays visible=true — its position is still defined and learnable from the
+    /// rest of the forearm — so this flag is for analysis only.</summary>
+    public bool hand_occluded;
 }
 
 /// <summary>Pinhole intrinsics for the frame a label was captured from.</summary>
@@ -86,6 +93,9 @@ public class SyntheticAugmentationLabel
     public float applied_contrast;
     public float applied_tint_r;
     public float applied_tint_b;
+    /// <summary>Rendered examiner hands this frame (SyntheticHandOccluders summary, e.g.
+    /// "right:grip:skin:t=0.82"); "" = none.</summary>
+    public string hands;
 }
 
 [Serializable]
@@ -94,6 +104,14 @@ public class FrameLabel
     // ── v1 fields (unchanged; older tooling still reads these) ──
 
     public int frame_index;
+
+    /// <summary>Which robot the frame shows: "arm" (default, also every synthetic label) or "leg"
+    /// (real captures while LimbRigManager's active limb is the leg; ankle = elbow_hinge, toe =
+    /// forearm_tip by naming contract).</summary>
+    public string limb = "arm";
+    /// <summary>Vision model active at capture (e.g. "ft_018", "synth_019"); "" when unknown.</summary>
+    public string model_name;
+
     public float hinge_angle_degrees;
     public Vector3 camera_position;
     public Quaternion camera_rotation;
@@ -122,6 +140,11 @@ public class FrameLabel
     /// <summary>2 for the full-frame schema. Absent/0 means a v1 label.</summary>
     public int schema_version;
 
+    /// <summary>Real captures: the capture run (session directory) this frame belongs to.
+    /// Frames of one run are near-duplicates at 10 Hz, so train/val/test splits group on
+    /// it (see dataset.group_key_for_label).</summary>
+    public string capture_session;
+
     /// <summary>Image file this label belongs to, e.g. "real_00042.jpg".</summary>
     public string image_file;
 
@@ -147,6 +170,11 @@ public class FrameLabel
     /// <summary>Seconds between the hinge reading and this frame. Large values mean
     /// the angle was stale and the label should be treated as suspect.</summary>
     public float hinge_age_seconds;
+
+    /// <summary>Camera sensor exposure → frame noticed by the app (ms); -1 when unknown.
+    /// hinge_age_seconds is measured between notice times, so a moving arm's label angle
+    /// is off by roughly angular_velocity × (hinge_age + camera_lag).</summary>
+    public float camera_lag_ms = -1f;
 
     /// <summary>Whether the operator had visually confirmed the FK keypoints against
     /// the physical arm when this frame was taken. False means do not train on it.</summary>
@@ -178,6 +206,89 @@ public class FrameLabel
     /// operator's virtual-to-real alignment correction.</summary>
     public Vector3 forearm_rotation_offset;
 
+    /// <summary>The rotation the forward kinematics actually applied about the hinge pivot:
+    /// <c>Euler(authoredZero + offset) * Inverse(Euler(authoredZero))</c>. It equals
+    /// <c>Euler(forearm_rotation_offset)</c> only when the hinge transform's authored local
+    /// rotation is identity, so offline re-derivation must prefer this field. An all-zero
+    /// value means a label written before the field existed.</summary>
+    public Quaternion forearm_rotation_offset_delta;
+
     /// <summary>Keypoint definitions in base-local space.</summary>
     public KpLocalLabel[] kp_local;
+
+    // ── Model view input (2026-10-14) ───────────────────────────
+
+    /// <summary>The ModelViewFeatures vector for this frame (what the runtime feeds the
+    /// model's "view" input). Training recomputes it from the fields above
+    /// (view_features.py); this copy is the parity check between the C# and Python
+    /// implementations. Empty when the base pose was unknown.</summary>
+    public float[] view_features;
+
+    /// <summary>Synthetic: every keypoint projected into the FULL render (top-down px),
+    /// unclamped, even when outside the crop or the frame. The crop-local `keypoints`
+    /// only say "invisible" for those; this says where they are, which is what the
+    /// crop-coverage analysis (how many off-crop keypoints are still in the frame) needs.</summary>
+    public List<KeypointLabel> keypoints_full;
+
+    // ── Hands (real captures, 2026-10-14) ───────────────────────
+
+    /// <summary>Quest hand tracking at capture time, one entry per hand skeleton in the
+    /// scene. Empty for synthetic data and for captures before the field existed.</summary>
+    public HandJointsLabel[] hands;
+
+    /// <summary>Summary over all tracked hands: smallest image distance (full-frame px)
+    /// from any hand joint to each labelled keypoint. -1 when no hand is tracked.
+    /// "hand on the forearm" ≈ min_hand_dist_tip_px small or min_hand_dist_forearm_m &lt; ~0.05.</summary>
+    public float min_hand_dist_tip_px = -1f;
+    public float min_hand_dist_mid_px = -1f;
+    public float min_hand_dist_hinge_px = -1f;
+
+    /// <summary>Smallest 3D distance (metres) from any tracked hand joint to the labelled
+    /// elbow→tip segment. -1 when no hand is tracked.</summary>
+    public float min_hand_dist_forearm_m = -1f;
+
+    /// <summary>Hand poses are read when the frame is noticed, not at exposure: they lag
+    /// the image by about camera_lag_ms. Recorded so a motion-aware filter can widen its
+    /// tolerance.</summary>
+    public string hands_timing = "";
+
+    // ── Stereo (real captures, 2026-10-14) ──────────────────────
+
+    /// <summary>The other passthrough camera's image saved with this frame, for the stereo
+    /// pilot. valid=false when no stereo pair was captured.</summary>
+    public StereoLabel stereo;
+}
+
+/// <summary>Second-camera image paired with a full-frame capture.</summary>
+[Serializable]
+public class StereoLabel
+{
+    public bool valid;
+    public string camera;              // "Left" / "Right"
+    public string image_file;          // relative to the session dir, e.g. images_right/real_00042.jpg
+    /// <summary>Row-major 4x4 camera-to-world of the second camera = primary camera_to_world_m
+    /// × primary_to_secondary_m (same convention as camera_to_world_m).</summary>
+    public float[] camera_to_world_m;
+    /// <summary>Row-major 4x4 rigid lens-to-lens transform (second camera in the primary
+    /// camera frame), averaged over simultaneous GetCameraPose() pairs.</summary>
+    public float[] primary_to_secondary_m;
+    public int extrinsic_samples;
+    public float baseline_m;
+    public IntrinsicsLabel intrinsics;
+    /// <summary>Second-camera image timestamp minus the primary's (ms). Large values mean
+    /// the pair is not simultaneous and should be dropped or motion-compensated.</summary>
+    public float timestamp_offset_ms;
+}
+
+/// <summary>One hand's joints at capture time (OVRSkeleton bone order).</summary>
+[Serializable]
+public class HandJointsLabel
+{
+    public string hand;            // "left" / "right"
+    public bool tracked;
+    public bool high_confidence;
+    public Vector3[] joints_world;
+    /// <summary>Joints projected into this frame (top-down full-frame px); (-1,-1) when
+    /// behind the camera.</summary>
+    public Vector2[] joints_px;
 }

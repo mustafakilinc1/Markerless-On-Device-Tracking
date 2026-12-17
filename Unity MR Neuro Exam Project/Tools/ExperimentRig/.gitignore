@@ -1,0 +1,3 @@
+__pycache__/
+# playlists hold absolute dataset paths of the machine that made them: regenerate with make_playlist.py
+playlists/

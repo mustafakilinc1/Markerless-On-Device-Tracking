@@ -13,61 +13,65 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::SyntheticKeypointDataGeneratorDefaults
   schemaVersion: 1
-  serializedSettings: "{\n    \"baseRenderer\": {\n        \"instanceID\": 77568\n   
-    },\n    \"forearmRenderer\": {\n        \"instanceID\": -8534\n    },\n    \"baseTransform\":
-    {\n        \"instanceID\": 77570\n    },\n    \"forearmTransform\": {\n       
-    \"instanceID\": 77558\n    },\n    \"hingeController\": {\n        \"instanceID\":
-    77562\n    },\n    \"sparseSolver\": {\n        \"instanceID\": 77574\n    },\n   
-    \"trackingRig\": {\n        \"instanceID\": 75888\n    },\n    \"renderResolution\":
+  serializedSettings: "{\n    \"baseRenderer\": {\n        \"instanceID\": 0\n   
+    },\n    \"forearmRenderer\": {\n        \"instanceID\": 73356\n    },\n    \"baseTransform\":
+    {\n        \"instanceID\": 73408\n    },\n    \"forearmTransform\": {\n       
+    \"instanceID\": 73394\n    },\n    \"hingeController\": {\n        \"instanceID\":
+    73396\n    },\n    \"sparseSolver\": {\n        \"instanceID\": 73412\n    },\n   
+    \"trackingRig\": {\n        \"instanceID\": 71516\n    },\n    \"renderResolution\":
     {\n        \"x\": 1280,\n        \"y\": 960\n    },\n    \"outputResolution\":
     {\n        \"x\": 512,\n        \"y\": 512\n    },\n    \"renderCamera\": {\n       
-    \"instanceID\": 77546\n    },\n    \"useQuestCaptureProjection\": true,\n   
+    \"instanceID\": 73374\n    },\n    \"useQuestCaptureProjection\": true,\n   
     \"questVerticalFovDeg\": 72.95570373535156,\n    \"questProjectionAspect\": 1.0,\n   
-    \"cameraDistance\": {\n        \"x\": 0.18000000715255738,\n        \"y\": 0.800000011920929\n   
-    },\n    \"closeRangeBias\": 0.44999998807907107,\n    \"closeRangeMax\": 0.3499999940395355,\n   
+    \"cameraDistance\": {\n        \"x\": 0.2800000011920929,\n        \"y\": 0.800000011920929\n   
+    },\n    \"closeRangeBias\": 0.20000000298023225,\n    \"closeRangeMax\": 0.3499999940395355,\n   
     \"cameraElevation\": {\n        \"x\": -20.0,\n        \"y\": 75.0\n    },\n   
     \"cameraAzimuth\": {\n        \"x\": 0.0,\n        \"y\": 360.0\n    },\n   
-    \"frontReferenceTransform\": {\n        \"instanceID\": 77548\n    },\n    \"frontAzimuthDeg\":
+    \"frontReferenceTransform\": {\n        \"instanceID\": 73376\n    },\n    \"frontAzimuthDeg\":
     0.0,\n    \"referenceElevationDeg\": 8.176197052001954,\n    \"azimuthOffsetRange\":
     {\n        \"x\": -90.0,\n        \"y\": 90.0\n    },\n    \"elevationOffsetRange\":
     {\n        \"x\": 0.0,\n        \"y\": 90.0\n    },\n    \"fullSphereTailProbability\":
-    0.05000000074505806,\n    \"lookAtJitterMeters\": 0.009999999776482582,\n   
+    0.07999999821186066,\n    \"lookAtJitterMeters\": 0.019999999552965165,\n   
     \"empiricalLabelFolder\": \"C:\\\\Users\\\\anonuser\\\\Documents\\\\GitHub\\\\RobotKeypointTraining\\\\datasets\\\\real\\\\v002\\\\labels\",\n   
     \"empiricalPoseStems\": \"\",\n    \"replayEmpiricalSequence\": false,\n    \"replayEmpiricalCrop\":
-    false,\n    \"empiricalPoseProbability\": 1.0,\n    \"maxEmpiricalSamples\":
-    10000,\n    \"empiricalTranslationJitterMeters\": 0.0,\n    \"empiricalRotationJitterDeg\":
-    0.0,\n    \"augmentEmpiricalCamera\": true,\n    \"empiricalAzimuthDeltaDeg\":
-    {\n        \"x\": -15.0,\n        \"y\": 15.0\n    },\n    \"empiricalElevationDeltaDeg\":
-    {\n        \"x\": -9.0,\n        \"y\": 9.0\n    },\n    \"empiricalDistanceScaleRange\":
-    {\n        \"x\": 0.6000000238418579,\n        \"y\": 1.399999976158142\n   
-    },\n    \"empiricalDistanceClampMeters\": {\n        \"x\": 0.20000000298023225,\n       
+    false,\n    \"empiricalBaseConvention\": 0,\n    \"empiricalPoseProbability\":
+    0.6000000238418579,\n    \"maxEmpiricalSamples\": 10000,\n    \"empiricalTranslationJitterMeters\":
+    0.019999999552965165,\n    \"empiricalRotationJitterDeg\": 4.0,\n    \"replayEmpiricalForearmOffset\":
+    false,\n    \"augmentEmpiricalCamera\": true,\n    \"empiricalAzimuthDeltaDeg\":
+    {\n        \"x\": -28.0,\n        \"y\": 28.0\n    },\n    \"empiricalElevationDeltaDeg\":
+    {\n        \"x\": -22.0,\n        \"y\": 22.0\n    },\n    \"empiricalDistanceScaleRange\":
+    {\n        \"x\": 0.6000000238418579,\n        \"y\": 1.600000023841858\n   
+    },\n    \"empiricalDistanceClampMeters\": {\n        \"x\": 0.2800000011920929,\n       
     \"y\": 0.75\n    },\n    \"randomizeEmpiricalHinge\": true,\n    \"pairEmpiricalBackground\":
     false,\n    \"referenceRelightingStrength\": 0.0,\n    \"referenceChromaStrength\":
     0.0,\n    \"referenceRelightingBlurPixels\": 12.0,\n    \"referenceRelightingGainRange\":
     {\n        \"x\": 0.550000011920929,\n        \"y\": 1.7999999523162842\n   
     },\n    \"offAxisProbability\": 0.75,\n    \"offAxisRadiusFraction\": {\n       
     \"x\": 0.0,\n        \"y\": 1.100000023841858\n    },\n    \"centeredBandFraction\":
-    0.15000000596046449,\n    \"hingeAngleRange\": {\n        \"x\": -140.0,\n       
-    \"y\": 0.0\n    },\n    \"backgroundFolder\": \"C:\\\\Users\\\\anonuser\\\\Documents\\\\GitHub\\\\RobotKeypointTraining\\\\datasets\\\\synthetic\\\\backgrounds\",\n   
+    0.15000000596046449,\n    \"hingeAngleRange\": {\n        \"x\": -145.0,\n       
+    \"y\": 5.0\n    },\n    \"backgroundFolder\": \"C:\\\\Users\\\\anonuser\\\\Documents\\\\GitHub\\\\RobotKeypointTraining\\\\datasets\\\\synthetic\\\\backgrounds\",\n   
     \"defaultBackgroundColor\": {\n        \"r\": 1.0,\n        \"g\": 1.0,\n       
     \"b\": 1.0,\n        \"a\": 1.0\n    },\n    \"useFixedSolidBackground\": false,\n   
-    \"backgroundProbability\": 1.0,\n    \"outputRoot\": \"C:\\\\Users\\\\anonuser\\\\Documents\\\\GitHub\\\\RobotKeypointTraining\\\\datasets\\\\synthetic\\\\synthetic-v002-100k-raw\",\n   
-    \"generationSeed\": 20260816,\n    \"requireEmptyOutput\": true,\n    \"writeGenerationManifest\":
-    true,\n    \"totalFrames\": 150000,\n    \"mirrorHorizontally\": false,\n   
-    \"flipVertically\": false,\n    \"exportQaOverlay\": false,\n    \"exportForegroundMask\":
-    true,\n    \"orbitCamera\": false,\n    \"cropOutputSize\": {\n        \"x\":
-    192,\n        \"y\": 192\n    },\n    \"realBackgroundFolder\": \"\",\n    \"realBackgroundProbability\":
-    0.0,\n    \"blurSigma\": 0.38999998569488528,\n    \"noiseStd\": 0.0,\n    \"colorShiftAmount\":
-    0.0,\n    \"saturationMultiplier\": 1.0,\n    \"gammaRange\": {\n        \"x\":
-    1.0,\n        \"y\": 1.0\n    },\n    \"brightnessRange\": {\n        \"x\":
-    0.800000011920929,\n        \"y\": 1.2000000476837159\n    },\n    \"contrastRange\":
-    {\n        \"x\": 1.0,\n        \"y\": 1.0\n    },\n    \"photometricSessionFrames\":
-    250,\n    \"perFrameGammaJitter\": 0.0,\n    \"perFrameBrightnessJitter\": 0.0,\n   
-    \"perFrameContrastJitter\": 0.0,\n    \"sessionTintRRange\": {\n        \"x\":
-    1.0,\n        \"y\": 1.0\n    },\n    \"sessionTintBRange\": {\n        \"x\":
-    1.0,\n        \"y\": 1.0\n    },\n    \"occluderCount\": 0,\n    \"skinColorProbability\":
+    \"backgroundProbability\": 1.0,\n    \"outputRoot\": \"D:\\\\RobotKeypointTraining\\\\datasets\\\\synthetic\\\\v007\",\n   
+    \"trainingRepoRoot\": \"\",\n    \"handOccluders\": {\n        \"instanceID\":
+    73400\n    },\n    \"generationSeed\": 20261010,\n    \"requireEmptyOutput\":
+    true,\n    \"writeGenerationManifest\": true,\n    \"totalFrames\": 1000000,\n   
+    \"framesPerPart\": 100000,\n    \"frameIndexOffset\": 0,\n    \"mirrorHorizontally\":
+    false,\n    \"flipVertically\": false,\n    \"exportQaOverlay\": false,\n   
+    \"exportForegroundMask\": true,\n    \"orbitCamera\": false,\n    \"cropOutputSize\":
+    {\n        \"x\": 192,\n        \"y\": 192\n    },\n    \"realBackgroundFolder\":
+    \"\",\n    \"realBackgroundProbability\": 0.0,\n    \"blurSigma\": 0.38999998569488528,\n   
+    \"noiseStd\": 0.0,\n    \"colorShiftAmount\": 0.0,\n    \"saturationMultiplier\":
+    1.0,\n    \"gammaRange\": {\n        \"x\": 1.0,\n        \"y\": 1.0\n    },\n   
+    \"brightnessRange\": {\n        \"x\": 0.800000011920929,\n        \"y\": 1.2000000476837159\n   
+    },\n    \"contrastRange\": {\n        \"x\": 1.0,\n        \"y\": 1.0\n    },\n   
+    \"photometricSessionFrames\": 250,\n    \"perFrameGammaJitter\": 0.0,\n    \"perFrameBrightnessJitter\":
+    0.0,\n    \"perFrameContrastJitter\": 0.0,\n    \"sessionTintRRange\": {\n       
+    \"x\": 1.0,\n        \"y\": 1.0\n    },\n    \"sessionTintBRange\": {\n       
+    \"x\": 1.0,\n        \"y\": 1.0\n    },\n    \"occluderCount\": 0,\n    \"skinColorProbability\":
     0.4000000059604645,\n    \"splatAlphaValidation\": true,\n    \"splatAlphaThreshold\":
     0.05000000074505806,\n    \"armRelativeCrop\": true,\n    \"cropPadding\": 2.0,\n   
     \"arcCropSamples\": 10,\n    \"centeredCropFraction\": 0.6499999761581421,\n   
-    \"cropJitterFraction\": 0.0,\n    \"useGpuPipeline\": true,\n    \"maxPendingPngWrites\":
-    256,\n    \"currentFrame\": 0,\n    \"isGenerating\": false\n}"
+    \"cropJitterFraction\": 0.10000000149011612,\n    \"useGpuPipeline\": true,\n   
+    \"maxPendingPngWrites\": 256,\n    \"currentFrame\": 0,\n    \"isGenerating\":
+    false,\n    \"timingReportInterval\": 1000\n}"

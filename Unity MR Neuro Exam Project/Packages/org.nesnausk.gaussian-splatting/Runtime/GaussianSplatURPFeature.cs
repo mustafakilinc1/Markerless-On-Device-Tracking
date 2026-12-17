@@ -14,76 +14,78 @@ using UnityEngine.XR;
 
 namespace GaussianSplatting.Runtime
 {
+    // Splats render in two passes so they never break URP's main render pass:
+    //
+    //  1. Accumulate (before any camera rendering): view data, one shared depth sort across all
+    //     splat objects, and the splat draw into one offscreen target per eye holding premultiplied
+    //     colour (YCoCg, checkerboarded chroma), coverage and the alpha-weighted view depth.
+    //     Nothing here touches the camera's targets.
+    //  2. Composite (a raster pass after opaques): a fullscreen draw into the camera colour with
+    //     the camera depth bound read-only. It outputs the splats' depth and the hardware depth
+    //     test hides them behind opaque geometry. Being a plain raster pass on the camera's own
+    //     attachments, it merges into the main native render pass on tile-based GPUs (Quest):
+    //     the 4x MSAA colour and depth stay in tile memory instead of being stored and reloaded
+    //     around an unsafe pass that reads and writes them.
+    //
     // ReSharper disable once InconsistentNaming
     class GaussianSplatURPFeature : ScriptableRendererFeature
     {
-        class GSRenderPass : ScriptableRenderPass
+        [Tooltip("Resolution of the splat buffers relative to the camera target. Splats are soft, so 0.7-0.8 is usually hard to tell apart from 1 in a headset while cutting splat fill cost roughly in half.")]
+        [Range(0.5f, 1f)] public float m_ResolutionScale = 1f;
+
+        [Tooltip("Hide splats behind opaque scene geometry using the camera depth buffer.")]
+        public bool m_DepthTestAgainstScene = true;
+
+        // Format of the splat accumulation buffer: (Y, chroma, depth, 1) * alpha. fp16 keeps the
+        // premultiplied colour sum and coverage precise under many layers of blending, and resolves
+        // the alpha-weighted view depth to ~1 mm at 1-2 m, plenty for occlusion. Depth shares this
+        // target instead of a second render target, which cost about a third of the splat draw.
+        internal static GraphicsFormat s_AccumFormat = GraphicsFormat.R16G16B16A16_SFloat;
+
+        // Hands the per-eye splat targets from the accumulate pass to the composite pass.
+        class SplatFrameData : ContextItem
         {
-            const string GaussianSplatRTName = "_GaussianSplatRT";
+            internal TextureHandle color0, color1;
+            internal Material composite;
+            internal bool valid;
 
-            // Format of the splat accumulation buffer. Front-to-back "under" blending drives
-            // dst.a toward 1, and at fp16 the (1 - dst.a) factor stops resolving once dst.a is
-            // within ~2^-12 of 1 -- so the farthest splats silently stop contributing. Exposed
-            // here so the precision can be A/B'd against the CPU reference renderer.
-            internal static GraphicsFormat s_AccumFormat = GraphicsFormat.R16G16B16A16_SFloat;
+            public override void Reset()
+            {
+                color0 = color1 = TextureHandle.nullHandle;
+                composite = null;
+                valid = false;
+            }
+        }
 
-            const string ProfilerTag = "GaussianSplatRenderGraph";
-            static readonly ProfilingSampler s_profilingSampler = new(ProfilerTag);
-            static readonly int s_gaussianSplatRT = Shader.PropertyToID(GaussianSplatRTName);
-
-            internal Matrix4x4 m_PrevMatrixMV = Matrix4x4.identity;
+        class AccumulatePass : ScriptableRenderPass
+        {
+            static readonly ProfilingSampler s_Sampler = new("GaussianSplatAccumulate");
 
             // One-shot so the multi-pass diagnostic below doesn't spam every frame.
             static bool s_WarnedMultiPass;
 
+            internal float resolutionScale = 1f;
+
             class PassData
             {
-                internal UniversalCameraData CameraData;
-                internal TextureHandle SourceTexture;
-                internal TextureHandle SourceDepth;
-                internal TextureHandle GaussianSplatRT;       // mono path
-                internal TextureHandle GaussianSplatRTEye0;   // stereo path: left eye
-                internal TextureHandle GaussianSplatRTEye1;   // stereo path: right eye
-                internal TextureHandle DepthCopy;
-                internal Matrix4x4 PrevMatrixMV;
-                internal int RTWidth;
-                internal int RTHeight;
-                internal int NumEyes;
-                internal bool IsStereo;
+                internal Camera camera;
+                internal SplatViews views;
+                internal TextureHandle color0, color1;
             }
 
             public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
             {
-                using var builder = renderGraph.AddUnsafePass(ProfilerTag, out PassData passData);
-
                 var cameraData = frameData.Get<UniversalCameraData>();
-                var resourceData = frameData.Get<UniversalResourceData>();
+                var splatData = frameData.GetOrCreate<SplatFrameData>();
+                splatData.Reset();
 
-                RenderTextureDescriptor rtDesc = cameraData.cameraTargetDescriptor;
-                rtDesc.depthBufferBits = 0;
-                rtDesc.msaaSamples = 1;
-                rtDesc.graphicsFormat = s_AccumFormat;
-                // Force flat 2D: the camera descriptor may inherit Tex2DArray from SPI stereo,
-                // but our intermediate per-eye RTs are independent single-plane textures.
-                rtDesc.dimension = TextureDimension.Tex2D;
-                rtDesc.volumeDepth = 1;
-                // Clamp to XR eye texture size so each per-eye RT is the native headset resolution
-                // and _ScreenParams auto-resolves correctly without manual overrides.
-                if (XRSettings.eyeTextureWidth > 0)
-                {
-                    rtDesc.width  = (int)XRSettings.eyeTextureWidth;
-                    rtDesc.height = (int)XRSettings.eyeTextureHeight;
-                }
+                var cam = cameraData.camera;
+                bool isStereo = cam.stereoEnabled;
 
-                bool isStereo = cameraData.camera.stereoEnabled;
-                int numEyes = isStereo ? 2 : 1;
-
-                // The stereo path below composites BOTH eyes in a single pass invocation, writing
-                // each into its own slice of the single-pass-instanced Tex2DArray camera target.
-                // Under multi-pass XR the pipeline instead runs once per eye against a plain 2D
-                // target, so that loop renders both eyes on top of each other in the same slice --
-                // a horizontally offset double image, worst on transparent surfaces where the
-                // composite alpha-blends twice. Fail loudly rather than misrender silently:
+                // The stereo path renders each eye into its own texture and the composite picks
+                // the texture by eye index, which relies on single-pass (instanced / multiview)
+                // rendering. Under multi-pass XR the pipeline runs once per eye and both eyes
+                // would get the left eye's splats. Fail loudly rather than misrender silently:
                 // set Project Settings > XR Plug-in Management > OpenXR > Render Mode to
                 // "Single Pass Instanced" for this build target.
                 if (isStereo && !s_WarnedMultiPass &&
@@ -91,144 +93,145 @@ namespace GaussianSplatting.Runtime
                 {
                     s_WarnedMultiPass = true;
                     Debug.LogError("[GaussianSplat] OpenXR Render Mode is Multi Pass; the splat " +
-                                   "composite requires Single Pass Instanced and will draw both " +
-                                   "eyes into one target (ghosted double image). Switch Render Mode " +
+                                   "composite requires Single Pass Instanced. Switch Render Mode " +
                                    "to Single Pass Instanced for this build target.");
                 }
 
-                TextureHandle rtMain = TextureHandle.nullHandle;
-                TextureHandle rtEye0 = TextureHandle.nullHandle;
-                TextureHandle rtEye1 = TextureHandle.nullHandle;
+                // Per-eye size: in XR the camera descriptor already describes one eye, but use the
+                // XR eye texture size when available, as the headset's native per-eye resolution.
+                var camDesc = cameraData.cameraTargetDescriptor;
+                int width = camDesc.width, height = camDesc.height;
+                if (isStereo && XRSettings.eyeTextureWidth > 0)
+                {
+                    width = XRSettings.eyeTextureWidth;
+                    height = XRSettings.eyeTextureHeight;
+                }
+                width = Mathf.Max(1, Mathf.RoundToInt(width * resolutionScale));
+                height = Mathf.Max(1, Mathf.RoundToInt(height * resolutionScale));
 
+                TextureHandle NewTarget(GraphicsFormat format, string name) =>
+                    renderGraph.CreateTexture(new TextureDesc(width, height)
+                    {
+                        colorFormat = format,
+                        dimension = TextureDimension.Tex2D,
+                        filterMode = FilterMode.Bilinear,
+                        wrapMode = TextureWrapMode.Clamp,
+                        clearBuffer = false, // cleared by SetRenderTarget below
+                        name = name,
+                    });
+
+                using var builder = renderGraph.AddUnsafePass("GaussianSplatAccumulate", out PassData passData, s_Sampler);
+                passData.camera = cam;
+                passData.views = SplatViews.ForCamera(cam, isStereo, new Vector2(width, height));
+                passData.color0 = NewTarget(s_AccumFormat, "_GaussianSplatRT");
+                passData.color1 = isStereo ? NewTarget(s_AccumFormat, "_GaussianSplatRTEye1") : passData.color0;
+
+                builder.UseTexture(passData.color0, AccessFlags.Write);
                 if (isStereo)
-                {
-                    rtEye0 = UniversalRenderer.CreateRenderGraphTexture(renderGraph, rtDesc, "_GaussianSplatRTEye0", true);
-                    rtEye1 = UniversalRenderer.CreateRenderGraphTexture(renderGraph, rtDesc, "_GaussianSplatRTEye1", true);
-                }
-                else
-                {
-                    rtMain = UniversalRenderer.CreateRenderGraphTexture(renderGraph, rtDesc, GaussianSplatRTName, true);
-                }
-
-                passData.CameraData = cameraData;
-                passData.SourceTexture = resourceData.activeColorTexture;
-                passData.SourceDepth = resourceData.activeDepthTexture;
-                passData.DepthCopy = resourceData.activeDepthTexture;
-                passData.PrevMatrixMV = m_PrevMatrixMV;
-                passData.GaussianSplatRT = rtMain;
-                passData.GaussianSplatRTEye0 = rtEye0;
-                passData.GaussianSplatRTEye1 = rtEye1;
-                passData.RTWidth = rtDesc.width;
-                passData.RTHeight = rtDesc.height;
-                passData.NumEyes = numEyes;
-                passData.IsStereo = isStereo;
-
-                builder.UseTexture(resourceData.activeColorTexture, AccessFlags.ReadWrite);
-                builder.UseTexture(resourceData.activeDepthTexture);
-                if (isStereo)
-                {
-                    builder.UseTexture(rtEye0, AccessFlags.Write);
-                    builder.UseTexture(rtEye1, AccessFlags.Write);
-                }
-                else
-                {
-                    builder.UseTexture(rtMain, AccessFlags.Write);
-                }
+                    builder.UseTexture(passData.color1, AccessFlags.Write);
                 builder.AllowPassCulling(false);
+                builder.AllowGlobalStateModification(true);
+
                 builder.SetRenderFunc(static (PassData data, UnsafeGraphContext context) =>
                 {
-                    var commandBuffer = CommandBufferHelpers.GetNativeCommandBuffer(context.cmd);
-                    using var _ = new ProfilingScope(commandBuffer, s_profilingSampler);
-                    commandBuffer.SetGlobalTexture("_CameraDepthTexture", data.DepthCopy);
-                    commandBuffer.SetGlobalTexture("_VirtualDepthTex", data.DepthCopy);
+                    var cmd = CommandBufferHelpers.GetNativeCommandBuffer(context.cmd);
+                    var system = GaussianSplatRenderSystem.instance;
+                    system.PrepareSplats(cmd, data.camera, data.views);
 
-                    var cam = data.CameraData.camera;
-                    Material matComposite = null;
-
-                    // No Y-flip compensation for either mono or stereo: under Unity 6
-                    // RenderGraph the composite always blits into an intermediate texture
-                    // (activeColorTexture) — never the backbuffer — so the legacy
-                    // backbuffer heuristic (GPU-projection m11 mismatch, which is ALWAYS
-                    // true on D3D regardless of the actual target) never applies here.
-                    // That heuristic used to make Game-view cameras render splats upside
-                    // down in the editor while device (stereo) and scene view (excluded by
-                    // camera type) were correct. The built-in render pipeline path
-                    // (GaussianSplatRenderer.cs) legitimately still varies this, since it
-                    // composites directly to BuiltinRenderTextureType.CameraTarget.
-                    commandBuffer.SetGlobalFloat(GaussianSplatRenderer.Props.SplatFlipY, 0.0f);
-
-                    if (data.IsStereo)
+                    for (int eye = 0; eye < data.views.eyeCount; eye++)
                     {
-                        for (int eye = 0; eye < 2; eye++)
-                        {
-                            // Each eye renders to its own single-size RT, which means
-                            // _ScreenParams and _CameraTargetTexture both auto-resolve to
-                            // the correct per-eye dimensions – no manual overrides needed.
-                            RenderTargetIdentifier eyeRT = eye == 0
-                                ? (RenderTargetIdentifier)data.GaussianSplatRTEye0
-                                : (RenderTargetIdentifier)data.GaussianSplatRTEye1;
-                            CoreUtils.SetRenderTarget(commandBuffer, eyeRT, ClearFlag.Color, Color.clear);
-                            commandBuffer.SetGlobalTexture(GaussianSplatRenderer.Props.CameraTargetTexture, eyeRT);
-
-                            Matrix4x4 viewMatrix = cam.GetStereoViewMatrix((Camera.StereoscopicEye)eye);
-                            Matrix4x4 projMatrix = cam.GetStereoProjectionMatrix((Camera.StereoscopicEye)eye);
-                            Matrix4x4 invView = viewMatrix.inverse;
-                            Vector3 eyePos = new Vector3(invView.m03, invView.m13, invView.m23);
-
-                            matComposite = GaussianSplatRenderSystem.instance.SortAndRenderSplatsForEye(
-                                cam, commandBuffer, eye, viewMatrix, projMatrix, eyePos);
-                        }
-
+                        RenderTargetIdentifier color = eye == 0 ? data.color0 : data.color1;
+                        // Our own texture: FlipProjectionIfBackbuffer must not flip.
+                        cmd.SetGlobalTexture(GaussianSplatRenderer.Props.CameraTargetTexture, color);
+                        // No depth buffer is bound; occlusion is resolved later, in the composite.
+                        CoreUtils.SetRenderTarget(cmd, color, ClearFlag.Color, Color.clear);
+                        system.DrawSplats(cmd, eye, data.views);
                     }
-                    else
-                    {
-                        commandBuffer.SetGlobalTexture(GaussianSplatRenderer.Props.CameraTargetTexture, data.GaussianSplatRT);
-                        CoreUtils.SetRenderTarget(commandBuffer, data.GaussianSplatRT, data.SourceDepth, ClearFlag.Color, Color.clear);
-                        commandBuffer.SetGlobalTexture(s_gaussianSplatRT, data.GaussianSplatRT);
+                });
 
-                        matComposite = GaussianSplatRenderSystem.instance.SortAndRenderSplats(cam, commandBuffer);
-                    }
+                Material composite = GaussianSplatRenderSystem.instance.FindCompositeMaterial();
+                splatData.color0 = passData.color0;
+                splatData.color1 = passData.color1;
+                splatData.composite = composite;
+                splatData.valid = composite != null;
+            }
+        }
 
-                    commandBuffer.SetGlobalMatrix("_PrevMatrixMV", data.PrevMatrixMV);
-                    commandBuffer.SetGlobalTexture("_CameraMotionVectorsTexture", data.DepthCopy);
+        class CompositePass : ScriptableRenderPass
+        {
+            static readonly ProfilingSampler s_Sampler = new("GaussianSplatComposite");
 
-                    commandBuffer.BeginSample(GaussianSplatRenderSystem.s_ProfCompose);
-                    if (data.IsStereo)
-                    {
-                        // Blitter always issues a single-instance fullscreen triangle, so
-                        // unity_StereoEyeIndex is never 1 inside the composite fragment
-                        // shader — a branch on it would composite eye 0 into both eyes.
-                        // Composite each eye explicitly instead: bind that eye's splat RT
-                        // and target the matching slice of the single-pass-instanced
-                        // Tex2DArray camera colour target.
-                        for (int eye = 0; eye < 2; eye++)
-                        {
-                            var eyeRT = eye == 0 ? data.GaussianSplatRTEye0 : data.GaussianSplatRTEye1;
-                            commandBuffer.SetGlobalTexture(s_gaussianSplatRT, eyeRT);
-                            // No clear: the composite blends splats over the scene colour
-                            // already in this slice (Blend SrcAlpha OneMinusSrcAlpha).
-                            commandBuffer.SetRenderTarget((RenderTargetIdentifier)data.SourceTexture,
-                                0, CubemapFace.Unknown, eye);
-                            Blitter.BlitTexture(commandBuffer, eyeRT, new Vector4(1, 1, 0, 0), matComposite, 0);
-                        }
-                    }
-                    else
-                    {
-                        Blitter.BlitCameraTexture(commandBuffer, data.GaussianSplatRT,
-                            data.SourceTexture, matComposite, 0);
-                    }
-                    commandBuffer.EndSample(GaussianSplatRenderSystem.s_ProfCompose);
+            internal bool depthTest = true;
+
+            class PassData
+            {
+                internal TextureHandle color0, color1, target;
+                internal Material material;
+                internal float depthTest;
+                internal MaterialPropertyBlock props;
+            }
+
+            public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
+            {
+                if (!frameData.Contains<SplatFrameData>())
+                    return;
+                var splatData = frameData.Get<SplatFrameData>();
+                if (!splatData.valid)
+                    return;
+
+                var cameraData = frameData.Get<UniversalCameraData>();
+                var resourceData = frameData.Get<UniversalResourceData>();
+
+                using var builder = renderGraph.AddRasterRenderPass("GaussianSplatComposite", out PassData passData, s_Sampler);
+                passData.color0 = splatData.color0;
+                passData.color1 = splatData.color1;
+                passData.target = resourceData.activeColorTexture;
+                passData.material = splatData.composite;
+                passData.depthTest = depthTest ? 1f : 0f;
+                passData.props ??= new MaterialPropertyBlock();
+
+                builder.UseTexture(passData.color0);
+                if (!passData.color1.Equals(passData.color0))
+                {
+                    builder.UseTexture(passData.color1);
+                }
+                // ReadWrite: the composite blends over the scene, so the existing colour must load.
+                builder.SetRenderAttachment(resourceData.activeColorTexture, 0, AccessFlags.ReadWrite);
+                builder.SetRenderAttachmentDepth(resourceData.activeDepthTexture, AccessFlags.Read);
+                // Must match the opaque passes or the native render pass cannot merge.
+                builder.EnableFoveatedRasterization(cameraData.xr.supportsFoveatedRendering);
+                builder.AllowPassCulling(false);
+
+                builder.SetRenderFunc(static (PassData data, RasterGraphContext context) =>
+                {
+                    // Splat targets are rendered like any render texture; flip only when the
+                    // destination has the opposite UV origin (e.g. a backbuffer), as URP's own blits do.
+                    bool yFlip = context.GetTextureUVOrigin(data.color0) != context.GetTextureUVOrigin(data.target);
+                    var scaleBias = yFlip ? new Vector4(1, -1, 0, 1) : new Vector4(1, 1, 0, 0);
+
+                    var props = data.props;
+                    props.Clear();
+                    props.SetTexture(GaussianSplatRenderer.Props.GaussianSplatRT, (RTHandle)data.color0);
+                    props.SetTexture(GaussianSplatRenderer.Props.GaussianSplatRTEye1, (RTHandle)data.color1);
+                    props.SetVector(GaussianSplatRenderer.Props.BlitScaleBias, scaleBias);
+                    props.SetFloat(GaussianSplatRenderer.Props.SplatDepthTest, data.depthTest);
+
+                    // Fullscreen triangle; URP's XR setup instances/broadcasts it per eye.
+                    context.cmd.DrawProcedural(Matrix4x4.identity, data.material, 0, MeshTopology.Triangles, 3, 1, props);
                 });
             }
         }
 
-        GSRenderPass m_Pass;
+        AccumulatePass m_AccumulatePass;
+        CompositePass m_CompositePass;
         bool m_HasCamera;
-        Matrix4x4 m_LastFrameMatrixMV = Matrix4x4.identity;
 
         public override void Create()
         {
-            m_Pass = new GSRenderPass
+            // Before any camera rendering so the offscreen splat pass sits outside the camera's
+            // native render pass instead of splitting it.
+            m_AccumulatePass = new AccumulatePass { renderPassEvent = RenderPassEvent.BeforeRenderingPrePasses };
+            m_CompositePass = new CompositePass
             {
                 // Composite splats before Unity draws transparent/overlay geometry.
                 // FK preview markers use the Overlay queue and ZTest Always, so they
@@ -240,15 +243,7 @@ namespace GaussianSplatting.Runtime
 
         public override void OnCameraPreCull(ScriptableRenderer renderer, in CameraData cameraData)
         {
-            m_HasCamera = false;
-            var system = GaussianSplatRenderSystem.instance;
-            if (!system.GatherSplatsForCamera(cameraData.camera))
-                return;
-
-            m_HasCamera = true;
-            // Pass last frame's MV matrix for motion vectors
-            m_Pass.m_PrevMatrixMV = m_LastFrameMatrixMV;
-            m_LastFrameMatrixMV = cameraData.camera.worldToCameraMatrix;
+            m_HasCamera = GaussianSplatRenderSystem.instance.GatherSplatsForCamera(cameraData.camera);
         }
 
         public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData renderingData)
@@ -256,12 +251,16 @@ namespace GaussianSplatting.Runtime
             if (!m_HasCamera)
                 return;
 
-            renderer.EnqueuePass(m_Pass);
+            m_AccumulatePass.resolutionScale = m_ResolutionScale;
+            m_CompositePass.depthTest = m_DepthTestAgainstScene;
+            renderer.EnqueuePass(m_AccumulatePass);
+            renderer.EnqueuePass(m_CompositePass);
         }
 
         protected override void Dispose(bool disposing)
         {
-            m_Pass = null;
+            m_AccumulatePass = null;
+            m_CompositePass = null;
         }
     }
 }

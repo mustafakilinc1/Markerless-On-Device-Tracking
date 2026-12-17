@@ -1,0 +1,45 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// @variants: f32 | f16s:STORE_F16 | f16:STORE_F16,MATH_F16 | f16a:STORE_F16,MATH_F16 | f32_tw:TEXW | f16s_tw:STORE_F16,TEXW | f16_tw:STORE_F16,MATH_F16,TEXW | f16a_tw:STORE_F16,MATH_F16,TEXW | f16s_w32:STORE_F16,W32
+// ConvTranspose k2 s2 + bias, NC4HW4. One invocation = one input pixel x OCB output groups -> 2x2 outputs each.
+// Weights SVEC wb[((g*ci4 + j)*4 + t)*4 + col], t = dy*2+dx, block (out 4g..4g+3) x (in 4j+col); bias wb[boff+g].
+// Output binding is a view (e.g. channels [0,64) of the concat buffer): concat costs nothing.
+#include "c4_common.glsl"
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(constant_id = 2) const int OCB = 2;
+layout(push_constant) uniform P { int ci4; int co4; int h; int w; int relu; int boff; } p;
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { SVEC xin[]; };
+#ifdef TEXW  // round 2: weights through a uniform texel buffer (texture path; format converts fp16 -> fp32)
+layout(set = 0, binding = 1) uniform highp samplerBuffer wbt;
+#define LDW(q) FVEC(texelFetch(wbt, q))
+#elif defined(W32)  // round 2 (--w32): fp32 weights in a storage buffer with fp16 activations (f16s math only)
+layout(std430, set = 0, binding = 1) readonly restrict buffer Wb { vec4 wb[]; };
+#define LDW(q) FVEC(wb[q])
+#else
+layout(std430, set = 0, binding = 1) readonly restrict buffer Wb { SVEC wb[]; };
+#define LDW(q) ld(wb[q])
+#endif
+layout(std430, set = 0, binding = 2) writeonly restrict buffer Out { SVEC y[]; };
+void main() {
+  int ix = int(gl_GlobalInvocationID.x), iy = int(gl_GlobalInvocationID.y), g0 = int(gl_GlobalInvocationID.z) * OCB;
+  if (ix >= p.w || iy >= p.h || g0 >= p.co4) return;
+  FVEC acc[OCB * 4];
+  for (int i = 0; i < OCB * 4; ++i) acc[i] = FZERO;
+  for (int j = 0; j < p.ci4; ++j) {
+    FVEC v = ld(xin[(j * p.h + iy) * p.w + ix]);
+    for (int k = 0; k < OCB; ++k)
+      for (int t = 0; t < 4; ++t) {
+        int q = (((g0 + k) * p.ci4 + j) * 4 + t) * 4;
+        acc[k * 4 + t] += FMAT(LDW(q), LDW(q + 1), LDW(q + 2), LDW(q + 3)) * v;
+      }
+  }
+  int OH = 2 * p.h, OW = 2 * p.w;
+  for (int k = 0; k < OCB; ++k) {
+    FVEC b = LDW(p.boff + g0 + k);
+    for (int t = 0; t < 4; ++t) {
+      FVEC o = acc[k * 4 + t] + b;
+      if (p.relu != 0) o = max(o, FZERO);
+      y[((g0 + k) * OH + 2 * iy + (t >> 1)) * OW + 2 * ix + (t & 1)] = st(o);
+    }
+  }
+}

@@ -100,6 +100,24 @@ public class KalmanPoseFusion : MonoBehaviour
     [Tooltip("BLE timestamp offset fitted against the vision capture clock. Subtracted from measured camera age.")]
     [SerializeField] private float visionBleLatencyOffsetSec;
 
+    // ── Inspector: Visual hinge smoothing ───────────────────────
+
+    [Header("Visual Hinge Smoothing (One-Euro)")]
+    [Tooltip("Smooth visual hinge measurements before fusion. Cuts the still-arm wobble " +
+             "(network noise amplified by the filter's motion extrapolation) while letting " +
+             "fast motion through. See ErrorStateEKF.VisualHingePrefilter.")]
+    [SerializeField] private bool smoothVisualHinge = true;
+    // Defaults picked by GeometryReplaySelfTest's smoothing sweep over all 3230 v003
+    // frames (2026-10-04): still-arm jitter 5.27°→3.62° with overall MAE unchanged
+    // (7.61°→7.64°) and +1.0° while moving fast. Heavier settings cut jitter further
+    // but add visible lag, and tracking speed is the priority.
+    [Tooltip("Cutoff (Hz) while the arm is still. Lower = steadier at rest, laggier.")]
+    [SerializeField] private float visualHingeMinCutoffHz = 2.0f;
+    [Tooltip("Cutoff increase per °/s of hinge speed. Higher = less lag while moving.")]
+    [SerializeField] private float visualHingeBeta = 0.005f;
+    [Tooltip("Cutoff (Hz) of the speed estimate that drives the adaptation.")]
+    [SerializeField] private float visualHingeDCutoffHz = 1.0f;
+
     // ── Inspector: EKF Initial Uncertainty ──────────────────────
 
     [Header("EKF — Initial Uncertainty")]
@@ -160,6 +178,15 @@ public class KalmanPoseFusion : MonoBehaviour
     public Vector3    FusedPosition    => fusedPosition;
     public Quaternion FusedRotation    => fusedRotation;
     public float      FusedHingeAngle  => fusedHingeAngle;
+    public float      FusedHingeVelocity => fusedHingeVelocity;
+
+    /// <summary>How far (deg) the EKF may extrapolate past the last visual measurement.
+    /// Exposed for the lag A/B test; see ErrorStateEKF.MaxVisualPredictionLeadDeg.</summary>
+    public float MaxVisualPredictionLeadDeg
+    {
+        get => _ekf.MaxVisualPredictionLeadDeg;
+        set => _ekf.MaxVisualPredictionLeadDeg = value;
+    }
     public float      HingeCovariance  => _ekf.IsInitialised ? _ekf.GetCovariance(6, 6) : 0f;
     public float      LastVisualHingeKalmanGain { get; private set; }
     public float      VisionBleLatencyOffsetSec => visionBleLatencyOffsetSec;
@@ -191,7 +218,7 @@ public class KalmanPoseFusion : MonoBehaviour
         && RoutingMode != HingeRoutingMode.VisionOnly
         &&
         HM10BluetoothManager.Instance != null
-        && HM10BluetoothManager.Instance.ConnectionState == BLEConnectionState.Ready
+        && HM10BluetoothManager.Instance.IsStreaming
         && (Time.time - _lastBleTimestamp) < 1.0f;
 
     // ── Vision Tracking Toggle ──────────────────────────────────
@@ -204,6 +231,8 @@ public class KalmanPoseFusion : MonoBehaviour
     [SerializeField] private string startLabel = "Start Vision Tracking";
     [SerializeField] private string stopLabel = "Stop Vision Tracking";
     [SerializeField] private bool _visionTrackingEnabled;
+    [Tooltip("Switch vision tracking on automatically one frame after launch (same as pressing the button).")]
+    [SerializeField] private bool startVisionTrackingOnLaunch = true;
 
     /// <summary>Legacy name kept for existing UnityEvent wiring — toggles vision tracking.</summary>
     public void ToggleTracking() => ToggleVisionTracking();
@@ -290,7 +319,7 @@ public class KalmanPoseFusion : MonoBehaviour
     private float _lastBleRealtimeTimestamp;
     private bool  _bleReceived;
     private bool  _isSubscribed;
-    private const int AdaptiveBleBufferCapacity = 512;
+    private const int AdaptiveBleBufferCapacity = 1024;   // ~3.4 s at the ~300 Hz every-frame BLE stream (12/11)
     private readonly float[] _adaptiveBleTimes = new float[AdaptiveBleBufferCapacity];
     private readonly float[] _adaptiveBleAngles = new float[AdaptiveBleBufferCapacity];
     private int _adaptiveBleHead;
@@ -316,6 +345,24 @@ public class KalmanPoseFusion : MonoBehaviour
     private void Awake()
     {
         Application.focusChanged += OnApplicationFocus;
+        ApplyVisualHingeSmoothing();
+    }
+
+    // Inspector edits in Play mode take effect immediately, for tuning on device/in editor.
+    private void OnValidate()
+    {
+        if (Application.isPlaying) ApplyVisualHingeSmoothing();
+    }
+
+    private void ApplyVisualHingeSmoothing()
+    {
+        if (!smoothVisualHinge) { _ekf.VisualHingePrefilter = null; return; }
+        if (_ekf.VisualHingePrefilter == null)
+            _ekf.VisualHingePrefilter = new OneEuroFilter(
+                visualHingeMinCutoffHz, visualHingeBeta, visualHingeDCutoffHz);
+        _ekf.VisualHingePrefilter.MinCutoffHz = visualHingeMinCutoffHz;
+        _ekf.VisualHingePrefilter.Beta = visualHingeBeta;
+        _ekf.VisualHingePrefilter.DCutoffHz = visualHingeDCutoffHz;
     }
 
     private void Start()
@@ -326,7 +373,7 @@ public class KalmanPoseFusion : MonoBehaviour
         if (keypointDetector == null)  keypointDetector  = FindFirstObjectByType<KeypointDetector2D>();
         if (forearmDetector == null)   forearmDetector   = FindFirstObjectByType<ForearmKeypointDetector>();
         if (hingeEstimator == null)    hingeEstimator    = FindFirstObjectByType<HingeAngleEstimator>();
-        if (telemetryController == null) telemetryController = FindFirstObjectByType<TelemetrySplatAvatarController>();
+        if (telemetryController == null) telemetryController = TelemetrySplatAvatarController.Active;
         if (robotBaseTransform == null && anchorTracker != null) robotBaseTransform = anchorTracker.transform;
 
         if (poseOptimizer != null)
@@ -368,6 +415,15 @@ public class KalmanPoseFusion : MonoBehaviour
 
         TrySubscribeBluetooth();
         DumpState();
+
+        if (startVisionTrackingOnLaunch) StartCoroutine(StartVisionTrackingNextFrame());
+    }
+
+    private System.Collections.IEnumerator StartVisionTrackingNextFrame()
+    {
+        // Same path as pressing the button, one frame later so every Start() has run.
+        yield return null;
+        if (!_visionTrackingEnabled) SetVisionTracking(true);
     }
 
     private void OnDestroy()
@@ -380,9 +436,37 @@ public class KalmanPoseFusion : MonoBehaviour
         UnsubscribeBluetooth();
     }
 
+    private void OnEnable() { LimbRigManager.LimbChanged += OnLimbChanged; }
+
     private void OnDisable()
     {
+        LimbRigManager.LimbChanged -= OnLimbChanged;
         RoutingMode = HingeRoutingMode.BleAuthoritative;
+    }
+
+    private bool _limbSeeded;
+
+    /// <summary>
+    /// Limb switch: the EKF state (pose + hinge covariance) belongs to the old limb, so drop it and
+    /// re-seed from scratch on the first measurement of the new one. Vision tracking itself keeps
+    /// running (decision: the same toggle state continues on the new limb after this clean reset).
+    /// </summary>
+    private void OnLimbChanged(Limb limb)
+    {
+        var rig = LimbRigManager.ActiveRigOrNull;
+        if (rig == null) return;
+        if (!_limbSeeded) { _limbSeeded = true; if (limb == Limb.Arm) return; } // startup broadcast, arm
+        if (rig.telemetry != null) telemetryController = rig.telemetry;
+        if (forearmDetector == null) forearmDetector = FindFirstObjectByType<ForearmKeypointDetector>();
+        _ekf.Reset();
+        _adaptiveHingeNoiseStd = Mathf.Clamp(visualHingeNoiseStd, minAdaptiveHingeNoiseStd, maxAdaptiveHingeNoiseStd);
+        _adaptiveHingeNoiseVar = _adaptiveHingeNoiseStd * _adaptiveHingeNoiseStd;
+        _adaptiveHingeNoiseSamples = 0;
+        // Do not let the old limb's last fused angle drive the new limb: hold the new rig's pose.
+        fusedHingeAngle = telemetryController != null ? telemetryController.CurrentAngle : 0f;
+        if (hingeEstimator != null) hingeEstimator.ResetTriangulator();
+        Debug.Log($"[KalmanPoseFusion] Limb -> {limb}: EKF reset, fused hinge held at {fusedHingeAngle:F1} deg, " +
+                  $"vision tracking {(_visionTrackingEnabled ? "continues on the new limb" : "off")}.");
     }
 
     public void SetRoutingMode(HingeRoutingMode mode)
@@ -447,7 +531,9 @@ public class KalmanPoseFusion : MonoBehaviour
     {
         _rawBluetoothAngle = d.flexAngle;
         _lastBleTimestamp  = Time.time;
-        _lastBleRealtimeTimestamp = Time.realtimeSinceStartup;
+        _lastBleRealtimeTimestamp = HM10BluetoothManager.Instance != null
+            ? HM10BluetoothManager.Instance.LastMeasurementRealtime
+            : Time.realtimeSinceStartup;
         BleMappingParams mapping = BleAngleMapping.FromController(telemetryController);
         BleAngleMapping.ToModelSpace(d.flexAngle, in mapping,
             out float modelUnclamped, out _);
@@ -844,8 +930,12 @@ public class KalmanPoseFusion : MonoBehaviour
         _ekf.Predict(dt, sigmaPosWalk, sigmaRotWalkDeg, sigmaHingeAccelDeg);
 
         // ── 5. BLE measurement update ────────────────────────────
+        // IsStreaming, not ConnectionState: with BLE tracking stopped the link may stay
+        // connected, but the sensor must not reach the EKF or the labels.
         bleActive = HM10BluetoothManager.Instance != null
-                 && HM10BluetoothManager.Instance.ConnectionState == BLEConnectionState.Ready;
+                 && HM10BluetoothManager.Instance.IsStreaming;
+        if (!bleActive)
+            _bleReceived = false;   // never fuse a packet left over from before the stop
         if (!bleActive && RoutingMode == HingeRoutingMode.SoloVerify)
             RoutingMode = HingeRoutingMode.BleAuthoritative;
 
@@ -1031,7 +1121,7 @@ public class KalmanPoseFusion : MonoBehaviour
     /// offsets") and shifts the whole reprojection frame, which is what produced
     /// hundreds-of-pixels residuals and off-screen arc-crop bboxes.
     /// </summary>
-    private bool TryGetPhysicalGeometryBasePose(
+    public bool TryGetPhysicalGeometryBasePose(
         out Vector3 position, out Quaternion rotation)
     {
         position = _rawAnchorPos;

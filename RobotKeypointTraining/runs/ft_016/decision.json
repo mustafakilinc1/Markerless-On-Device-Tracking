@@ -1,0 +1,6 @@
+{
+  "verdict": "BUDGET",
+  "diagnosis": "Single run (user-set budget of one iteration). Gate failures - frozen: real_holdout_pck5 0.7943 < 0.9 | crop: full: -120..-100 +8.3 (n=105); -80..-60 +5.7 (n=37); -60..-40 +5.3 (n=68); gain 0.893 < 0.9 || tracked1.5: -20..0 -4.5 (n=238) | tracked1.5 failing bins ft_015 -> ft_016: ['-100..-80 -4.4 (n=37)', '-20..0 -5.9 (n=238)'] -> ['-20..0 -4.5 (n=238)'].",
+  "next_action": "Report to the user; no deploy and no further iteration (single run).",
+  "generated_by": "analysis/ft016_prep/build_report.py (mechanical; review before acting)"
+}

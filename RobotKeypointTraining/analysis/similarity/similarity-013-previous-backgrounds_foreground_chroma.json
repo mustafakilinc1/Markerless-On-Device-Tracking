@@ -1,7 +1,7 @@
 {
   "schema": "paired-foreground-chroma@1",
-  "synthetic": "D:\\Unity\\RobotKeypointTraining\\datasets\\synthetic\\iterations\\similarity-013-previous-backgrounds",
-  "real": "D:\\Unity\\RobotKeypointTraining\\datasets\\real\\v002",
+  "synthetic": "D:\\data\\RobotKeypointTraining\\datasets\\synthetic\\iterations\\similarity-013-previous-backgrounds",
+  "real": "D:\\data\\RobotKeypointTraining\\datasets\\real\\v002",
   "pair_count": 209,
   "delta_a": {
     "median": 0.06148219108581543,

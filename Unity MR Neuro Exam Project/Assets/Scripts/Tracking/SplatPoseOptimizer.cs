@@ -194,7 +194,7 @@ public class SplatPoseOptimizer : MonoBehaviour
         if (cameraFrameProvider == null)
             cameraFrameProvider = FindFirstObjectByType<CameraFrameProvider>();
 
-        var controller = FindFirstObjectByType<TelemetrySplatAvatarController>();
+        var controller = TelemetrySplatAvatarController.Active;
         if (controller != null)
         {
             if (baseTransform == null && controller.transform.parent != null)
@@ -345,6 +345,42 @@ public class SplatPoseOptimizer : MonoBehaviour
     public void RepositionInFrontOfUser() => RecenterOffsets(repositionInFront: true);
 
     // ── Hierarchy ───────────────────────────────────────────────
+
+    /// <summary>
+    /// Re-points the optimiser at another rig (arm &lt;-&gt; leg): base/hinge/forearm transforms,
+    /// renderers and hinge axis, then recomputes the hierarchy offsets and drops all prior/EMA state
+    /// so nothing from the previous limb leaks into the new one.
+    /// </summary>
+    public void Retarget(LimbRig rig)
+    {
+        if (rig == null) return;
+        baseTransform = rig.Base;
+        hingeTransform = rig.hingeTransform != null ? rig.hingeTransform : hingeTransform;
+        baseRenderer = rig.baseRenderer != null ? rig.baseRenderer
+            : baseTransform.GetComponentInChildren<GaussianSplatRenderer>();
+        forearmRenderer = rig.distalRenderer != null ? rig.distalRenderer
+            : (hingeTransform != null ? hingeTransform.GetComponentInChildren<GaussianSplatRenderer>() : null);
+        forearmTransform = forearmRenderer != null ? forearmRenderer.transform : null;
+        if (rig.telemetry != null) _splatHingeAxis = rig.telemetry.splatHingeAxis;
+        CalculateHierarchyOffsets();
+
+        _priorsValid = false;
+        _isProcessing = false;
+        _gradEmaInit = false;
+        _lambda = initialLambda;
+        _prevLoss = float.MaxValue;
+        currentTranslationOffset = Vector3.zero;
+        currentRotationOffset = Vector3.zero;
+        currentHingeOffset = 0f;
+        _smoothTransOffset = Vector3.zero;
+        _smoothRotOffset = Vector3.zero;
+        _smoothHingeOffset = 0f;
+        _prevTranslationOffset = Vector3.zero;
+        _prevRotationOffset = Vector3.zero;
+        _prevHingeOffset = 0f;
+        _headPoseValid = false;
+        Debug.Log($"[SplatPoseOptimizer] Retargeted to {rig.limb} rig '{rig.name}'.");
+    }
 
     private void CalculateHierarchyOffsets()
     {

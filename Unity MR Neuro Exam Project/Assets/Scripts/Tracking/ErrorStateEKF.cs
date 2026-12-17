@@ -77,8 +77,23 @@ public class ErrorStateEKF
     // Bound visual extrapolation around the last trusted measurement. This keeps
     // the useful low-latency prediction while preventing a stale learned rate
     // from running the displayed arm to a joint limit during a detection gap.
-    private const float MaxVisualPredictionLeadDeg = 10f;
+    public const float DefaultMaxVisualPredictionLeadDeg = 10f;
+    // Settable so the lag A/B test (VisionLagRecorder) can loosen the bound live and
+    // measure the lag-vs-overshoot trade-off without a rebuild. Defaults to the
+    // shipped constant.
+    public float MaxVisualPredictionLeadDeg { get; set; } = DefaultMaxVisualPredictionLeadDeg;
     private const float VisualMotionDeadbandDeg = 2f;
+    /// <summary>
+    /// Optional smoothing of visual hinge measurements before they reach the filter
+    /// (null = off). Without it the 2° motion deadband below sits inside the network's
+    /// ±5° frame-to-frame noise, so on a STILL arm almost every noisy step is taken as
+    /// motion and extrapolated up to MaxVisualPredictionLeadDeg — measured on device
+    /// 2026-10-04 as ±11° displayed wobble from ±5° raw noise. Smoothed input keeps
+    /// still-arm deltas inside the deadband while fast motion passes through. Lives here,
+    /// not in KalmanPoseFusion, so GeometryReplaySelfTest exercises the same code.
+    /// </summary>
+    public OneEuroFilter VisualHingePrefilter;
+
     private float _lastVisualHingeMeasurement;
     private float _lastVisualMeasurementTime;
     private float _visualPredictionRate;
@@ -184,6 +199,7 @@ public class ErrorStateEKF
         _visualMotionDirection = 0;
         _pendingVisualDirection = 0;
         _hasVisualHingeMeasurement = false;
+        VisualHingePrefilter?.Reset();
 
         Debug.Log($"[ErrorStateEKF] Initialised. " +
             $"pos=({worldPos.x:F3},{worldPos.y:F3},{worldPos.z:F3}), " +
@@ -205,6 +221,7 @@ public class ErrorStateEKF
         _visualMotionDirection = 0;
         _pendingVisualDirection = 0;
         _hasVisualHingeMeasurement = false;
+        VisualHingePrefilter?.Reset();
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -344,6 +361,16 @@ public class ErrorStateEKF
     {
         if (!_initialised) return;
         ApplyHingeAngleMeasurement(phiDeg, sigmaBleDeg, gateOutliers: false);
+
+        // BLE is now the newest hinge evidence, so the visual lead bound in Predict()
+        // must stop anchoring to the last visual angle. While BLE is authoritative,
+        // visual updates are skipped and that angle goes stale; the bound then pulled φ
+        // back to (stale ± MaxVisualPredictionLeadDeg) on every frame without a BLE
+        // packet — the 2026-10-18 log flickered between the true angle and -10.2°.
+        _hasVisualHingeMeasurement = false;
+        _visualPredictionRate = 0f;
+        _visualMotionDirection = 0;
+        _pendingVisualDirection = 0;
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -525,6 +552,11 @@ public class ErrorStateEKF
     {
         if (!_initialised) return false;
         float now = Now;
+        // Timestamped at capture so variable pipeline latency doesn't distort the
+        // filter's notion of speed.
+        if (VisualHingePrefilter != null)
+            phiDeg = VisualHingePrefilter.Filter(phiDeg,
+                now - Mathf.Clamp(measurementLatencySec, 0f, MaxMeasurementLatencySec));
         bool hadPreviousMeasurement = _hasVisualHingeMeasurement;
         float previousMeasurement = _lastVisualHingeMeasurement;
         float measurementDt = _lastVisualMeasurementTime > 0f

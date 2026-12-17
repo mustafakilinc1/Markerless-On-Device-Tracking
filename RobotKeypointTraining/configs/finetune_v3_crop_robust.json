@@ -1,0 +1,32 @@
+{
+  "_why": "2026-11-09 crop-robust fine-tune. ft_014 (finetune_v2 on v004) learned crop scale as an angle cue: v004 filmed flexion from farther away, so recorded crops were small at flexion. Scored with those crops it was unbiased; with the full-size crops the headset produced it under-read -110 deg as -95 deg (device 10/24, reproduced offline by evaluate_crop_robustness.py: +23.3 deg bias at -120..-100). This config re-crops 80% of real training frames at a random size and position (augment.p_recrop, view vector recomputed) and selects the epoch on the WORSE of real-val angle MAE with recorded crops and with full-size crops. Everything else is finetune_v2 as ft_014 ran it.",
+  "_gate": "After training: python scripts/evaluate_crop_robustness.py --model runs/<run>/artifacts/model.onnx --dataset datasets/real/v004_full  (must pass: |bias| <= 4 deg in every 20-deg bin with n >= 20, recorded AND full crops; retained gain >= 0.90). ft_014_epoch3 fails it.",
+  "_rotation": "p_recrop_align stays 0 until the runtime rotates its crop forearm-up (BlazePose Rec. 2). Set it to ~0.5 for that model and add aligned2.0 to the gate (--gate recorded,full,aligned2.0).",
+  "mode": "ft",
+  "structured_run": true,
+  "data_root": "datasets/synthetic/v007",
+  "real_data_root": "datasets/real/v004_full",
+  "resume_from": "runs/synth_018/checkpoints/last.pth",
+  "epochs": 20,
+  "learning_rate": 0.0001,
+  "heatmap_sigma": 1.5,
+  "dsnt_lambda": 0.5,
+  "pos_weight": 10.0,
+  "batch_size": 16,
+  "real_frac": 0.5,
+  "test_frac": 0.15,
+  "num_workers": 8,
+  "angle_loss_weight": 0.1,
+  "presence_loss_weight": 0.02,
+  "view_dropout": 0.15,
+  "ema_decay": 0.998,
+  "photometric_strength": 1.0,
+  "real_photometric_strength": 0.35,
+  "augment": {
+    "p_recrop": 0.8,
+    "p_recrop_full": 0.3,
+    "recrop_pad": [1.3, 4.0],
+    "p_recrop_align": 0.0
+  },
+  "select_metric": "real_angle_mae_crop_robust"
+}

@@ -1,47 +1,37 @@
 # Reprojection-Based Hinge Estimation with 3D Gaussian Splatting Self-Supervision for Markerless Tracking of a Haptic Robotic Trainer
 
-This repository contains the research artifact, codebases, trained neural network models, and evaluation suites for reprojection-based hinge estimation and markerless, on-device tracking of a haptic robotic trainer in Mixed Reality, developed for Meta Quest 3 and submitted to **IEEE VR 2027**. The project enables real-time 3D pose and hinge-angle estimation with interactive guidance during neurological examination task training, coupling lightweight deep neural network keypoint estimators with on-device 3D Gaussian Splatting rendering, and using 3DGS-rendered captures as the supervision source for synthetic pre-training.
+Research artifact for markerless, on-device tracking of a haptic robotic limb in mixed reality on a Meta Quest 3. A lightweight multi-task network estimates keypoints and the joint angle from the headset's passthrough camera. It is trained on renders of the same 3D Gaussian Splatting (3DGS) asset that the app displays, then fine-tuned on real frames labelled automatically from a Bluetooth (BLE) angle sensor. Submitted to **IEEE VR 2027**; author details are withheld for double-blind review.
 
----
+**State of this artifact: December 2026.** It replaces the August 2026 release. The robot arm, datasets, network, inference engine and evaluation protocol all changed in between, so results from the two releases are not comparable.
 
-## IEEE VR 2027 Supplemental Materials
+## Results at a glance
 
-For an extensive review of the methodology, process walkthrough, demonstration videos, 3D point cloud geometries, trained models, and diagnostic reports, please see the master supplemental document:
+| What was measured | Result |
+| :--- | :--- |
+| Joint-angle error on the real arm, live, against BLE (`ft_016`, 646 accepted detections) | **5.7° MAE**, 88% of detections accepted |
+| Joint-angle error on the frozen real test split (`ft_016`, n = 290) | **5.68° MAE** |
+| Keypoints on the same split | 79.43% PCK@5, **below** the project's 0.90 gate |
+| Detector time on the headset | about 24 ms (`ft_016`), 9 ms (`ft_017`), 7 ms (`ft_018`) |
+| Camera capture to result on the headset | about 60 ms median |
 
-👉 **[Master Supplemental Materials Guide (SUPPLEMENTAL_MATERIALS.md)](SUPPLEMENTAL_MATERIALS.md)**
+Definitions, full tables and limitations are in **[SUPPLEMENTAL_MATERIALS.md](SUPPLEMENTAL_MATERIALS.md)**.
 
-### Supplemental Materials Directory Index
-- **`supplemental_materials/videos/`**: Demonstration videos for on-device Quest 3 vision tracking and BLE ground-truth sensor synchronization ([Videos README](supplemental_materials/videos/README.md)).
-- **`supplemental_materials/ply_models/`**: Full 3D photogrammetric reference scan [`robot_arm_whole.ply`](supplemental_materials/ply_models/robot_arm_whole.ply) ([Geometry README](supplemental_materials/ply_models/README.md)).
-- **`supplemental_materials/models/`**: Deployed ONNX models with verified cryptographic SHA256 provenance receipts ([Models README](supplemental_materials/models/README.md)).
+## Repository structure
 
----
+- **[`Unity MR Neuro Exam Project/`](Unity%20MR%20Neuro%20Exam%20Project)**: the Quest 3 application, Unity 6 (6000.3.16f1).
+  - `Assets/Scenes/MR Trainer 3DGS.unity`: runtime scene with the arm, the leg and the full tracking pipeline.
+  - `Assets/Scenes/MR Trainer 3DGS RobotDataset Generation 1.unity` and `MR Trainer 3DGS Leg Dataset Generation.unity`: synthetic dataset generation.
+  - `Assets/Scenes/Experiment/Experiment Arm Display.unity`: on-screen arm for the headset test rig.
+  - `Tools/QuestInference/engine/`: source of qinfer, the Vulkan inference engine. `Tools/ExperimentRig/`: the test rig.
+  - `docs/`: measurement reports behind the on-device numbers.
+- **[`RobotKeypointTraining/`](RobotKeypointTraining)**: PyTorch training, evaluation, distillation and ONNX export, the run records of `ft_016`, `ft_017` and `ft_018`, and a headless Python dataset generator.
+- **[`supplemental_materials/`](supplemental_materials)**: the four deployed [models](supplemental_materials/models/README.md), plus [videos](supplemental_materials/videos/README.md) and a [point cloud](supplemental_materials/ply_models/README.md) from the August 2026 system.
 
-## Repository Structure
+## What is not included
 
-The repository is organized into two primary subprojects:
-
-1. **[`Unity MR Neuro Exam Project/`](Unity%20MR%20Neuro%20Exam%20Project)**: The Unity MR application built with **Unity 6 (6000.3.16f1)** for Meta Quest 3.
-   - **Key Scenes**:
-     - `Assets/Scenes/MR Trainer 3DGS.unity`: Interactive runtime mixed reality neuro exam training experience with 3D Gaussian Splatting and real-time forearm tracking.
-     - `Assets/Scenes/MR Trainer 3DGS RobotDataset Generation 1.unity`: Synthetic dataset generation and calibration scene used to produce photorealistic synthetic training pairs with 3DGS forearm/upper-arm representations.
-   - **Embedded Packages**: Includes `org.nesnausk.gaussian-splatting` for high-performance Gaussian splat rendering in URP / OpenXR.
-   - **Models**: ONNX model deployments with strict provenance verification located in `Assets/Training/`.
-   - **Documentation**: Technical reports are not included in this artifact; see the ML diagnostics under `RobotKeypointTraining/`.
-
-2. **[`RobotKeypointTraining/`](RobotKeypointTraining)**: PyTorch keypoint training, dataset pipeline, domain adaptation, and ONNX export toolchain.
-   - **Core Training Runs**:
-     - [`synth_012/`](RobotKeypointTraining/synth_012): Baseline synthetic pre-training run on domain-randomized synthetic 3DGS captures. Synthetic validation PCK@5 = 95.35%; this run was never scored against the real holdout (`real_holdout_pck5` is recorded as SKIP in its [`evaluation.md`](RobotKeypointTraining/synth_012/evaluation.md)).
-     - [`ft_012_2026-08-29/`](RobotKeypointTraining/ft_012_2026-08-29): Final fine-tuning run with real-image domain adaptation, achieving **91.94% PCK@5** on the frozen real Quest 3 holdout. Gate record and per-keypoint breakdown in [`evaluation.md`](RobotKeypointTraining/ft_012_2026-08-29/ft_012/evaluation.md); raw values in [`metrics.json`](RobotKeypointTraining/ft_012_2026-08-29/ft_012/metrics.json).
-     - [`ft_012_with_angle_2026-08-29/`](RobotKeypointTraining/ft_012_with_angle_2026-08-29): Angle-enabled ONNX re-export of the run above, with its SHA256 provenance manifest. Deployment artifacts only — not a separate training evaluation.
-   - **Tooling**: Comprehensive scripts under `scripts/` for data loading, model definition, training, evaluation, and ONNX export.
-   - **Documentation**: 4 in-depth diagnostic and training guides.
-
----
-
-## Data Availability
-
-Raw image payloads (tens of thousands of synthetic and real capture PNG frames, totaling >30 GB) have been excluded from this repository to maintain a lightweight, distributable artifact footprint. Complete dataset structures, splits, calibration records, and metadata are fully preserved and described by the retained JSON manifests under `RobotKeypointTraining/datasets/` (e.g., `datasets/real/v001/`, `v002/`, `v003/`, and `datasets/synthetic/`).
+- **The Virtual Patient scene.** The shipped application runs in a scene with a licensed avatar and room art that cannot be redistributed. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+- **Dataset images and labels**, because of their size. Manifests, split descriptions and ingest records are under `RobotKeypointTraining/datasets/`.
+- **PyTorch checkpoints.** The ONNX exports are included.
 
 ---
 

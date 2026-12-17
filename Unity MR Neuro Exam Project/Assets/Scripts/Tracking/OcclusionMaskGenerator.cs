@@ -46,8 +46,24 @@ public class OcclusionMaskGenerator : MonoBehaviour
 
     // ── Public Properties ───────────────────────────────────────
 
-    /// <summary>The per-frame occlusion mask texture (R8, cleared to 0 each frame).</summary>
-    public RenderTexture OcclusionMask => _occlusionMaskRT;
+    /// <summary>The per-frame occlusion mask texture (R8, cleared to 0 each frame).
+    /// Reading it is what keeps the mask being rendered — see <see cref="MaskIdleFrames"/>.</summary>
+    public RenderTexture OcclusionMask
+    {
+        get
+        {
+            _lastMaskReadFrame = Time.frameCount;
+            return _occlusionMaskRT;
+        }
+    }
+
+    // The only readers are the legacy KeypointDetector2D and SplatPoseOptimizer's dense
+    // GN path; the forearm pipeline (SparseAnalytic backend) reads neither. Rendering the
+    // mask unconditionally cost a reflection walk over both hands' bones plus a command
+    // buffer every LateUpdate for nobody. Stop after this many frames without a read;
+    // the first read restarts it (that frame sees the previous, possibly empty, mask).
+    private const int MaskIdleFrames = 30;
+    private int _lastMaskReadFrame = int.MinValue / 2;
 
     /// <summary>The distance field texture (R_Float) produced by the JFA pass.</summary>
     public RenderTexture DistanceField => _distanceFieldRT;
@@ -123,6 +139,7 @@ public class OcclusionMaskGenerator : MonoBehaviour
     private void LateUpdate()
     {
         if (!enableHandMasking && !enableToolMasking) return;
+        if (Time.frameCount - _lastMaskReadFrame > MaskIdleFrames) return;
 
         try
         {

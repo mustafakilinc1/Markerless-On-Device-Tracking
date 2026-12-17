@@ -1,7 +1,7 @@
 #!/bin/bash
-#SBATCH --job-name=rkt_build_env
-#SBATCH --partition=<CPU_PARTITION>
-#SBATCH --account=<SLURM_ACCOUNT>
+#SBATCH --job-name=build_env
+#SBATCH --partition=<partition>
+#SBATCH --account=<account>
 #SBATCH --time=00:40:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -10,43 +10,34 @@
 #SBATCH --output=build_env_%j.log
 #SBATCH --error=build_env_%j.err
 
+# Rebuilds .venv from scratch. Needed because /scratch's 30-day purge wiped
+# every file inside the old .venv (directory tree survived, library files did
+# not — same signature as scripts/configs/cluster). Pinned versions below were
+# recovered from the dead venv's surviving *.dist-info directory names.
+# See CLUSTER_TRAINING_GUIDE.md Stage 0 for why this must be a batch job (a
+# login-node reboot mid-`pip install` leaves a corrupt venv) and why
+# python/3.11.11 specifically (the cp313 default has no cu124 torchvision
+# wheel and silently falls back to a 2018 universal wheel that breaks
+# dataset.py's torchvision.transforms.functional import).
+
 set -euo pipefail
-export PYTHONUNBUFFERED=1
-
-PROJECT_ROOT="${SLURM_SUBMIT_DIR:?submit from the repository root}"
-cd "$PROJECT_ROOT"
-
-if [[ -e .venv ]]; then
-  echo "Refusing to overwrite existing environment: $PROJECT_ROOT/.venv" >&2
-  exit 2
-fi
-
-ENV_BUILD_DIR=".venv.build-${SLURM_JOB_ID}"
-cleanup() {
-  rm -rf -- "$ENV_BUILD_DIR"
-}
-trap cleanup EXIT
+cd /scratch/anonuser/RobotKeypointTraining
 
 module purge
 module load python/3.11.11
 
-python -m venv "$ENV_BUILD_DIR"
-source "$ENV_BUILD_DIR/bin/activate"
+rm -rf .venv
+python -m venv .venv
+source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+python -m pip install torch==2.6.0+cu124 torchvision==0.21.0+cu124 \
+  --index-url https://download.pytorch.org/whl/cu124
 python -m pip install -r requirements.txt
 
-python - <<'PY'
-import torch
-import torchvision
+python - <<'EOF'
+import torch, torchvision
 import torchvision.transforms.functional as F
-
 major, minor = (int(x) for x in torchvision.__version__.split('.')[:2])
 assert (major, minor) >= (0, 19), f"stale torchvision: {torchvision.__version__}"
 print("BUILD OK:", torch.__version__, torchvision.__version__, F.gaussian_blur)
-PY
-
-deactivate
-mv -- "$ENV_BUILD_DIR" .venv
-trap - EXIT
-echo "Environment installed at $PROJECT_ROOT/.venv"
+EOF

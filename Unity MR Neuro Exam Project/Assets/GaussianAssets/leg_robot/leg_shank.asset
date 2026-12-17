@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 33b71fae31e6c7d438e8566dc713e666, type: 3}
+  m_Name: leg_shank
+  m_EditorClassIdentifier: GaussianSplatting::GaussianSplatting.Runtime.GaussianSplatAsset
+  m_FormatVersion: 20231020
+  m_SplatCount: 57173
+  m_BoundsMin: {x: -0.6730891, y: -0.032572594, z: 0.63955367}
+  m_BoundsMax: {x: 0.0042080665, y: 1.9195008, z: 1.891505}
+  m_DataHash:
+    serializedVersion: 2
+    Hash: 7ffcde256932ece8c480d9870860b19b
+  m_PosFormat: 0
+  m_ScaleFormat: 0
+  m_SHFormat: 0
+  m_ColorFormat: 0
+  m_PosData: {fileID: 4900000, guid: b92416b5f92450942a80156902a419e2, type: 3}
+  m_ColorData: {fileID: 4900000, guid: 4456e83d28d6ae9478a99e277d6c87d8, type: 3}
+  m_OtherData: {fileID: 4900000, guid: f01d07650d0c49d40ac66df1c2f0438d, type: 3}
+  m_SHData: {fileID: 4900000, guid: d328ff25ff38aa24cba7ae3d3a24a067, type: 3}
+  m_ChunkData: {fileID: 0}
+  m_Cameras: []

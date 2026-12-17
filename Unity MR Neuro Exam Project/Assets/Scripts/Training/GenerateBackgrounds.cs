@@ -18,7 +18,7 @@ public class GenerateBackgrounds
     [MenuItem("Window/MR Trainer/Generate Placeholder Backgrounds")]
     public static void Generate()
     {
-        string outputDir = @"D:\Unity\RobotKeypointTraining\data\backgrounds";
+        string outputDir = @"D:\data\RobotKeypointTraining\data\backgrounds";
 
         if (!Directory.Exists(outputDir))
             Directory.CreateDirectory(outputDir);

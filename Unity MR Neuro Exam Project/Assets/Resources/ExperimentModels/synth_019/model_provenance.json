@@ -1,0 +1,24 @@
+{
+  "source_weights": "last.pth",
+  "source_weights_sha256": "e7b4e1cb37db12cc",
+  "onnx_sha256": "a7243ebf6bf44890",
+  "exported_at": "2026-12-11T18:05:43+00:00",
+  "num_keypoints": 3,
+  "predict_angle": true,
+  "angle_head": "coordinate_v2",
+  "decode": "softmax",
+  "presence_head": true,
+  "view_dim": 8,
+  "angle_uncertainty": true,
+  "inputs": [
+    "image",
+    "view"
+  ],
+  "outputs": [
+    "heatmaps",
+    "angle_degrees",
+    "keypoints_norm",
+    "presence",
+    "angle_sigma_degrees"
+  ]
+}

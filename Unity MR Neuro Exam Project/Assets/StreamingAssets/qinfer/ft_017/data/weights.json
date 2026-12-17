@@ -1,0 +1,381 @@
+{
+ "file": "weights.bin",
+ "total_bytes": 1218560,
+ "align": 256,
+ "dtype": "f32le",
+ "tensors": [
+  {
+   "name": "c1.w",
+   "shape": [
+    16,
+    3,
+    3,
+    3
+   ],
+   "offset": 0,
+   "bytes": 1728,
+   "layer": "c1"
+  },
+  {
+   "name": "c1.b",
+   "shape": [
+    16
+   ],
+   "offset": 1792,
+   "bytes": 64,
+   "layer": "c1"
+  },
+  {
+   "name": "c3.w",
+   "shape": [
+    32,
+    16,
+    3,
+    3
+   ],
+   "offset": 2048,
+   "bytes": 18432,
+   "layer": "c3"
+  },
+  {
+   "name": "c3.b",
+   "shape": [
+    32
+   ],
+   "offset": 20480,
+   "bytes": 128,
+   "layer": "c3"
+  },
+  {
+   "name": "c4.w",
+   "shape": [
+    32,
+    32,
+    3,
+    3
+   ],
+   "offset": 20736,
+   "bytes": 36864,
+   "layer": "c4"
+  },
+  {
+   "name": "c4.b",
+   "shape": [
+    32
+   ],
+   "offset": 57600,
+   "bytes": 128,
+   "layer": "c4"
+  },
+  {
+   "name": "c5.w",
+   "shape": [
+    64,
+    32,
+    3,
+    3
+   ],
+   "offset": 57856,
+   "bytes": 73728,
+   "layer": "c5"
+  },
+  {
+   "name": "c5.b",
+   "shape": [
+    64
+   ],
+   "offset": 131584,
+   "bytes": 256,
+   "layer": "c5"
+  },
+  {
+   "name": "c6.w",
+   "shape": [
+    64,
+    64,
+    3,
+    3
+   ],
+   "offset": 131840,
+   "bytes": 147456,
+   "layer": "c6"
+  },
+  {
+   "name": "c6.b",
+   "shape": [
+    64
+   ],
+   "offset": 279296,
+   "bytes": 256,
+   "layer": "c6"
+  },
+  {
+   "name": "c7.w",
+   "shape": [
+    96,
+    64,
+    3,
+    3
+   ],
+   "offset": 279552,
+   "bytes": 221184,
+   "layer": "c7"
+  },
+  {
+   "name": "c7.b",
+   "shape": [
+    96
+   ],
+   "offset": 500736,
+   "bytes": 384,
+   "layer": "c7"
+  },
+  {
+   "name": "c8.w",
+   "shape": [
+    96,
+    96,
+    3,
+    3
+   ],
+   "offset": 501248,
+   "bytes": 331776,
+   "layer": "c8"
+  },
+  {
+   "name": "c8.b",
+   "shape": [
+    96
+   ],
+   "offset": 833024,
+   "bytes": 384,
+   "layer": "c8"
+  },
+  {
+   "name": "c9.w",
+   "shape": [
+    48,
+    96,
+    3,
+    3
+   ],
+   "offset": 833536,
+   "bytes": 165888,
+   "layer": "c9"
+  },
+  {
+   "name": "c9.b",
+   "shape": [
+    48
+   ],
+   "offset": 999424,
+   "bytes": 192,
+   "layer": "c9"
+  },
+  {
+   "name": "c10.w",
+   "shape": [
+    48,
+    48,
+    3,
+    3
+   ],
+   "offset": 999680,
+   "bytes": 82944,
+   "layer": "c10"
+  },
+  {
+   "name": "c10.b",
+   "shape": [
+    48
+   ],
+   "offset": 1082624,
+   "bytes": 192,
+   "layer": "c10"
+  },
+  {
+   "name": "c11.w",
+   "shape": [
+    24,
+    48,
+    3,
+    3
+   ],
+   "offset": 1082880,
+   "bytes": 41472,
+   "layer": "c11"
+  },
+  {
+   "name": "c11.b",
+   "shape": [
+    24
+   ],
+   "offset": 1124352,
+   "bytes": 96,
+   "layer": "c11"
+  },
+  {
+   "name": "up.w",
+   "shape": [
+    96,
+    32,
+    2,
+    2
+   ],
+   "offset": 1124608,
+   "bytes": 49152,
+   "layer": "up"
+  },
+  {
+   "name": "up.b",
+   "shape": [
+    32
+   ],
+   "offset": 1173760,
+   "bytes": 128,
+   "layer": "up"
+  },
+  {
+   "name": "c12.w",
+   "shape": [
+    3,
+    24,
+    1,
+    1
+   ],
+   "offset": 1174016,
+   "bytes": 288,
+   "layer": "c12"
+  },
+  {
+   "name": "c12.b",
+   "shape": [
+    3
+   ],
+   "offset": 1174528,
+   "bytes": 12,
+   "layer": "c12"
+  },
+  {
+   "name": "pres.w",
+   "shape": [
+    3,
+    195
+   ],
+   "offset": 1174784,
+   "bytes": 2340,
+   "layer": "presence_gemm"
+  },
+  {
+   "name": "pres.b",
+   "shape": [
+    3
+   ],
+   "offset": 1177344,
+   "bytes": 12,
+   "layer": "presence_gemm"
+  },
+  {
+   "name": "a0.w",
+   "shape": [
+    64,
+    18
+   ],
+   "offset": 1177600,
+   "bytes": 4608,
+   "layer": "angle_gemm0"
+  },
+  {
+   "name": "a0.b",
+   "shape": [
+    64
+   ],
+   "offset": 1182208,
+   "bytes": 256,
+   "layer": "angle_gemm0"
+  },
+  {
+   "name": "a1.w",
+   "shape": [
+    64,
+    64
+   ],
+   "offset": 1182464,
+   "bytes": 16384,
+   "layer": "angle_gemm1"
+  },
+  {
+   "name": "a1.b",
+   "shape": [
+    64
+   ],
+   "offset": 1198848,
+   "bytes": 256,
+   "layer": "angle_gemm1"
+  },
+  {
+   "name": "a2.w",
+   "shape": [
+    2,
+    64
+   ],
+   "offset": 1199104,
+   "bytes": 512,
+   "layer": "angle_gemm2"
+  },
+  {
+   "name": "a2.b",
+   "shape": [
+    2
+   ],
+   "offset": 1199616,
+   "bytes": 8,
+   "layer": "angle_gemm2"
+  },
+  {
+   "name": "decode_log_beta",
+   "shape": [],
+   "offset": 1199872,
+   "bytes": 4,
+   "layer": "softmax_decode"
+  },
+  {
+   "name": "kp_grid",
+   "shape": [
+    48,
+    48,
+    2
+   ],
+   "offset": 1200128,
+   "bytes": 18432,
+   "layer": "softmax_decode"
+  }
+ ],
+ "constants": {
+  "softmax_beta": 2.720853090286255,
+  "angle_scale_deg": 180.0,
+  "sigma_a": 4.787491742782046,
+  "sigma_b": -5.886104031450156,
+  "sigma_scale_deg": 180.0,
+  "cos_clip_min": 1e-06,
+  "view_dim": 8,
+  "norm_mean": 0.45,
+  "norm_std": 0.22,
+  "conv_layout": "OIHW fp32, BatchNorm folded (ConvTranspose weight is [Cin,Cout,2,2])",
+  "gemm_layout": "W[out,in], y = x W^T + b",
+  "kp_grid_note": "kp_grid[y][x]=(xs[x],xs[y]), xs=linspace(-1,1,48)"
+ },
+ "source": {
+  "pth": "C:\\Users\\anonuser\\AppData\\Local\\Temp\\claude\\s\\241256391125\\scratchpad\\rkt_students\\exports\\ft_017_epoch3\\fine_tuned.pth",
+  "sha256": "205e9cd24d55e7f4bc05c41595d940e6854c32488093fadb9f635eb4172a6d7f",
+  "widths": [
+   16,
+   32,
+   64,
+   96,
+   32,
+   48,
+   24
+  ]
+ }
+}

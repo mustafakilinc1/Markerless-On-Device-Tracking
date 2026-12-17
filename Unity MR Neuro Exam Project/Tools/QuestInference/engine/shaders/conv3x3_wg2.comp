@@ -1,0 +1,115 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// @variants: f32 | f16s:STORE_F16 | f16:STORE_F16,MATH_F16 | f16a:STORE_F16,MATH_F16,ACC32 | f32_tw:TEXW | f16s_tw:STORE_F16,TEXW | f16_tw:STORE_F16,MATH_F16,TEXW | f16a_tw:STORE_F16,MATH_F16,ACC32,TEXW | f16s_w32:STORE_F16,W32 | f32_u:UNROLL_HINTS | f16s_u:STORE_F16,UNROLL_HINTS | f16_u:STORE_F16,MATH_F16,UNROLL_HINTS | f16a_u:STORE_F16,MATH_F16,ACC32,UNROLL_HINTS | f32_tw_u:TEXW,UNROLL_HINTS | f16s_tw_u:STORE_F16,TEXW,UNROLL_HINTS | f16_tw_u:STORE_F16,MATH_F16,TEXW,UNROLL_HINTS | f16a_tw_u:STORE_F16,MATH_F16,ACC32,TEXW,UNROLL_HINTS | f16s_w32_u:STORE_F16,W32,UNROLL_HINTS | f16s_i32:STORE_F16,IN_F32 | f16s_i32_tw:STORE_F16,IN_F32,TEXW | f16s_i32_w32:STORE_F16,IN_F32,W32
+// Fused Winograd F(2x2,3x3) conv + bias (+ReLU) (+2x2 maxpool), NC4HW4. One invocation = one 2x2 output tile x OCB
+// output groups. Per input group j: load the 4x4 patch, V = B^T d B (adds only), acc[k][pos] += U[g][j][pos] * V[pos]
+// (16 mat4 x vec4 = 256 MACs vs 576 for direct: 2.25x fewer). Output Y = A^T M A. Everything stays in registers:
+// no transformed tensors in memory (that traffic would cost more than it saves at these sizes on a 30 GB/s DRAM).
+// Weights: U = G w G^T precomputed on the host, SVEC wb[((g*ci4 + j)*16 + pos)*4 + col]; bias wb[boff + g].
+// POOL=1: the 2x2 tile is exactly one pooled pixel -> written to binding 3 (full-res only if p.writeFull).
+// Registers: 16*OCB accumulators + 16 transformed inputs (vec4). Heavy for fp32 on Adreno; fp16 halves it. Tune OCB.
+#include "c4_common.glsl"
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(constant_id = 2) const int OCB = 1;
+layout(constant_id = 3) const int POOL = 0;
+layout(push_constant) uniform P { int ci4; int co4; int h; int w; int relu; int boff; int writeFull; } p;
+#ifdef IN_F32  // round A (--f32-tensors e1a): fp32-stored input in an fp16-storage network (f16s math only)
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { vec4 xin[]; };
+#define LDX(q) FVEC(xin[q])
+#else
+layout(std430, set = 0, binding = 0) readonly restrict buffer In { SVEC xin[]; };
+#define LDX(q) ld(xin[q])
+#endif
+#ifdef TEXW  // round 2: weights through a uniform texel buffer (texture path; format converts fp16 -> fp32)
+layout(set = 0, binding = 1) uniform highp samplerBuffer wbt;
+#define LDW(q) FVEC(texelFetch(wbt, q))
+#elif defined(W32)  // round 2 (--w32): fp32 weights in a storage buffer with fp16 activations (f16s math only)
+layout(std430, set = 0, binding = 1) readonly restrict buffer Wb { vec4 wb[]; };
+#define LDW(q) FVEC(wb[q])
+#else
+layout(std430, set = 0, binding = 1) readonly restrict buffer Wb { SVEC wb[]; };
+#define LDW(q) ld(wb[q])
+#endif
+layout(std430, set = 0, binding = 2) writeonly restrict buffer Out { SVEC y[]; };
+layout(std430, set = 0, binding = 3) writeonly restrict buffer Pool { SVEC yp[]; };
+
+void main() {
+  int tx = int(gl_GlobalInvocationID.x), ty = int(gl_GlobalInvocationID.y), g0 = int(gl_GlobalInvocationID.z) * OCB;
+  int x0 = 2 * tx, y0 = 2 * ty;
+  if (x0 >= p.w || y0 >= p.h || g0 >= p.co4) return;
+  FVEC acc[OCB * 16];
+  UNROLL for (int i = 0; i < OCB * 16; ++i) acc[i] = FZERO;
+#ifdef ACC32
+  vec4 tot[OCB * 16];
+  UNROLL for (int i = 0; i < OCB * 16; ++i) tot[i] = vec4(0.0);
+#endif
+  for (int j = 0; j < p.ci4; ++j) {
+    FVEC d[16];
+    UNROLL for (int r = 0; r < 4; ++r) {
+      int iy = y0 - 1 + r;
+      bool rok = iy >= 0 && iy < p.h;
+      int rb = (j * p.h + clamp(iy, 0, p.h - 1)) * p.w;
+      UNROLL for (int c = 0; c < 4; ++c) {
+        int ix = x0 - 1 + c;
+        FVEC v = LDX(rb + clamp(ix, 0, p.w - 1));
+        d[r * 4 + c] = (rok && ix >= 0 && ix < p.w) ? v : FZERO;
+      }
+    }
+    // V = B^T d B ; rows then columns. B^T = [1 0 -1 0; 0 1 1 0; 0 -1 1 0; 0 1 0 -1]
+    FVEC t[16];
+    UNROLL for (int c = 0; c < 4; ++c) {
+      t[0 * 4 + c] = d[0 * 4 + c] - d[2 * 4 + c];
+      t[1 * 4 + c] = d[1 * 4 + c] + d[2 * 4 + c];
+      t[2 * 4 + c] = d[2 * 4 + c] - d[1 * 4 + c];
+      t[3 * 4 + c] = d[1 * 4 + c] - d[3 * 4 + c];
+    }
+    UNROLL for (int r = 0; r < 4; ++r) {
+      d[r * 4 + 0] = t[r * 4 + 0] - t[r * 4 + 2];
+      d[r * 4 + 1] = t[r * 4 + 1] + t[r * 4 + 2];
+      d[r * 4 + 2] = t[r * 4 + 2] - t[r * 4 + 1];
+      d[r * 4 + 3] = t[r * 4 + 1] - t[r * 4 + 3];
+    }
+#ifdef ACC32
+    UNROLL for (int i = 0; i < OCB * 16; ++i) acc[i] = FZERO;
+#endif
+    UNROLL for (int k = 0; k < OCB; ++k) {
+      int wi = ((g0 + k) * p.ci4 + j) * 64;
+      UNROLL for (int q = 0; q < 16; ++q) {
+        int a = wi + q * 4;
+        acc[k * 16 + q] += FMAT(LDW(a), LDW(a + 1), LDW(a + 2), LDW(a + 3)) * d[q];
+      }
+    }
+#ifdef ACC32
+    UNROLL for (int i = 0; i < OCB * 16; ++i) tot[i] += vec4(acc[i]);
+#endif
+  }
+  int oh = p.h / 2, ow = p.w / 2;
+  UNROLL for (int k = 0; k < OCB; ++k) {
+    int g = g0 + k;
+    // Y = A^T M A, A^T = [1 1 1 0; 0 1 -1 -1]; computed in fp32 (16 values, negligible cost)
+    vec4 m[16];
+    UNROLL for (int q = 0; q < 16; ++q) {
+#ifdef ACC32
+      m[q] = tot[k * 16 + q];
+#else
+      m[q] = vec4(acc[k * 16 + q]);
+#endif
+    }
+    vec4 s[8];
+    UNROLL for (int c = 0; c < 4; ++c) {
+      s[0 * 4 + c] = m[0 * 4 + c] + m[1 * 4 + c] + m[2 * 4 + c];
+      s[1 * 4 + c] = m[1 * 4 + c] - m[2 * 4 + c] - m[3 * 4 + c];
+    }
+    vec4 b = vec4(LDW(p.boff + g));
+    vec4 o[4];
+    UNROLL for (int r = 0; r < 2; ++r) {
+      o[r * 2 + 0] = s[r * 4 + 0] + s[r * 4 + 1] + s[r * 4 + 2] + b;
+      o[r * 2 + 1] = s[r * 4 + 1] - s[r * 4 + 2] - s[r * 4 + 3] + b;
+    }
+    UNROLL for (int i = 0; i < 4; ++i) {
+      if (p.relu != 0) o[i] = max(o[i], vec4(0.0));
+      if (POOL == 0 || p.writeFull != 0) y[(g * p.h + y0 + (i >> 1)) * p.w + x0 + (i & 1)] = st(FVEC(o[i]));
+    }
+    if (POOL != 0) yp[(g * oh + ty) * ow + tx] = st(FVEC(max(max(o[0], o[1]), max(o[2], o[3]))));
+  }
+}

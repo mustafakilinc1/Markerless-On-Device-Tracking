@@ -13,12 +13,16 @@ public class ElbowAngleDisplay : MonoBehaviour
     void Start()
     {
         _textLabel = GetComponent<TMP_Text>();
-        _controller = FindFirstObjectByType<TelemetrySplatAvatarController>();
+        _controller = TelemetrySplatAvatarController.Active;
         if (_controller == null)
         {
             Debug.LogWarning("[ElbowAngleDisplay] TelemetrySplatAvatarController not found in scene.");
         }
     }
+
+    void OnEnable() { LimbRigManager.LimbChanged += OnLimbChanged; }
+    void OnDisable() { LimbRigManager.LimbChanged -= OnLimbChanged; }
+    void OnLimbChanged(Limb limb) { _controller = TelemetrySplatAvatarController.Active; }
 
     void Update()
     {

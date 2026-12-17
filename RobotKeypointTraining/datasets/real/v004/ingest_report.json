@@ -1,0 +1,64 @@
+{
+  "generated_at": "2026-10-19T08:10:05.770725+00:00",
+  "sources": [
+    "C:\\Users\\anonuser\\RobotKeypointTraining\\datasets\\real\\real_captures_full_2026-10-18\\real_captures_full\\session_20261018_172633",
+    "C:\\Users\\anonuser\\RobotKeypointTraining\\datasets\\real\\real_captures_full_2026-10-18\\real_captures_full\\session_20261018_172729"
+  ],
+  "expect_arm": "final_robot",
+  "kept": 1805,
+  "rejected": {
+    "near_duplicate": 145,
+    "motion_blurred_label": 1078,
+    "fallback_crop": 80,
+    "keypoints_outside_crop": 26
+  },
+  "per_session": {
+    "20261018_172633": {
+      "images": 147,
+      "unlabeled": 0,
+      "kept": 131,
+      "near_duplicate": 8,
+      "motion_blurred_label": 8
+    },
+    "20261018_172729": {
+      "images": 2987,
+      "unlabeled": 0,
+      "kept": 1674,
+      "motion_blurred_label": 1070,
+      "near_duplicate": 137,
+      "fallback_crop": 80,
+      "keypoints_outside_crop": 26
+    }
+  },
+  "angle_histogram": {
+    "-150": 0,
+    "-140": 0,
+    "-130": 0,
+    "-120": 154,
+    "-110": 216,
+    "-100": 91,
+    "-90": 78,
+    "-80": 54,
+    "-70": 80,
+    "-60": 88,
+    "-50": 115,
+    "-40": 121,
+    "-30": 130,
+    "-20": 139,
+    "-10": 528,
+    "0": 11
+  },
+  "filters": {
+    "max_hinge_age": 0.15,
+    "max_motion_error_deg": 4.0,
+    "assumed_lag_ms": 30.0,
+    "parity_tol": 1.5,
+    "min_visible": 2,
+    "keep_fallback_crops": false,
+    "no_dedupe": false,
+    "dedupe_angle_deg": 0.5,
+    "dedupe_move_m": 0.005,
+    "dedupe_rot_deg": 0.5,
+    "legacy_orientation": null
+  }
+}

@@ -206,8 +206,9 @@ public class SparsePoseSolver : MonoBehaviour
     /// once in Awake(), which runs before SplatArmOffsetController.Start() applies its
     /// PlayerPrefs scaleOffset to that same transform — so any saved scale calibration
     /// left the cached value stale by exactly (1 + scaleOffset) for the whole session.
-    /// The display scale offset is excluded deliberately: these keypoints describe the
-    /// PHYSICAL arm, not the calibrated avatar.
+    /// Whether the display scale offset is included is <see cref="keypointScaleFollowsDisplayScale"/>:
+    /// included when the rendered splat is the geometry (the scale slider sizes a new
+    /// reconstruction to the real arm), excluded when the slider is display-only.
     /// </summary>
     private void RefreshAutoBaseScale()
     {
@@ -223,7 +224,7 @@ public class SparsePoseSolver : MonoBehaviour
 
         Vector3 resolved = _baseScaleTransform.lossyScale;
         var offsets = _baseScaleTransform.GetComponent<SplatArmOffsetController>();
-        if (offsets != null && offsets.HasCleanFrame)
+        if (offsets != null && offsets.HasCleanFrame && !keypointScaleFollowsDisplayScale)
         {
             // Undo only this link's display scale offset; ancestors stay as-is.
             Vector3 live = _baseScaleTransform.localScale;
@@ -239,7 +240,9 @@ public class SparsePoseSolver : MonoBehaviour
         if (changed)
         {
             string prev = _baseScaleResolved ? _autoBaseKeypointScale.ToString("F3") : "<unresolved>";
-            string note = offsets != null ? ", display scale offset excluded" : "";
+            string note = offsets == null ? ""
+            : keypointScaleFollowsDisplayScale ? ", display scale offset INCLUDED"
+            : ", display scale offset excluded";
             Debug.Log($"[SparsePoseSolver] BaseKeypointScale {prev} -> {resolved.ToString("F3")} " +
                 $"(from {_baseScaleTransform.name}.lossyScale{note})");
         }
@@ -397,6 +400,13 @@ public class SparsePoseSolver : MonoBehaviour
              "scale, which is a VISUAL choice and must not be used for geometry. " +
              "Set 0 to fall back to the visual scale.")]
     [SerializeField] private float physicalForearmLengthM = 0.46f;
+
+    [Tooltip("Include the operator's UI scale offset (SplatArmOffsetController.scaleOffset) in " +
+             "the auto-detected keypoint scale. On when the rendered splat IS the geometry: the " +
+             "scale slider is then how a new reconstruction is sized to the real arm, and the FK " +
+             "preview, capture labels and arc crop must follow it. Off restores the old contract " +
+             "(the slider is display-only and keypoints keep the authored scale).")]
+    [SerializeField] private bool keypointScaleFollowsDisplayScale = true;
     private float _localElbowToTip;
     // Resolved lazily by RefreshAutoBaseScale() and memoised per frame. _baseScaleResolved
     // distinguishes "auto-detect returned 1.0" from "auto-detect never ran" — previously
@@ -668,6 +678,74 @@ public class SparsePoseSolver : MonoBehaviour
         _priorWorldRot   = worldRot;
         _priorHingeAngle = Mathf.Clamp(hingeAngle, hingeMinAngle, hingeMaxAngle);
         _priorsValid     = true;
+    }
+
+    // ── Limb retargeting (arm <-> leg) ──────────────────────────
+
+    /// <summary>Copies this solver's serialized geometry into <paramref name="rig"/> (arm profile capture).</summary>
+    public void CaptureRigGeometry(LimbRig rig)
+    {
+        if (rig == null) return;
+        rig.keypoints = keypoints != null ? (DetectorKeypoint3D[])keypoints.Clone() : System.Array.Empty<DetectorKeypoint3D>();
+        rig.hingeLocalPivot = hingeLocalPivot;
+        rig.hingeLocalAxis = hingeLocalAxis;
+        rig.hingeMinAngle = hingeMinAngle;
+        rig.hingeMaxAngle = hingeMaxAngle;
+        rig.physicalDistalLengthM = physicalForearmLengthM;
+    }
+
+    /// <summary>
+    /// Points the solver at another rig: keypoints, hinge pivot/axis/limits and physical length come
+    /// from the rig profile (authoritative, never re-derived from splat bounds), the base-scale source
+    /// switches to the rig's base transform, and all tracking state is reset.
+    /// </summary>
+    public void ApplyRigGeometry(LimbRig rig)
+    {
+        if (rig == null) return;
+        if (rig.keypoints != null && rig.keypoints.Length > 0)
+            keypoints = (DetectorKeypoint3D[])rig.keypoints.Clone();
+        hingeLocalPivot = rig.hingeLocalPivot;
+        hingeLocalAxis = rig.hingeLocalAxis.sqrMagnitude > 1e-8f ? rig.hingeLocalAxis.normalized : Vector3.right;
+        for (int i = 0; i < keypoints.Length; i++)
+            if (keypoints[i].name == "elbow_pivot") { hingeLocalPivot = keypoints[i].localPosition; break; }
+        hingeMinAngle = rig.hingeMinAngle;
+        hingeMaxAngle = rig.hingeMaxAngle;
+        physicalForearmLengthM = rig.physicalDistalLengthM;
+        gizmoBaseTransform = rig.Base;
+        gizmoHingeTransform = rig.hingeTransform;
+
+        _baseScaleTransform = rig.Base;
+        _baseScaleResolved = false;
+        _baseScaleFrame = -1;
+        _localElbowToTip = 0f;
+        _priorsValid = false;
+        ResetOffsets();
+        LogScaleContract();
+        Debug.Log($"[SparsePoseSolver] Retargeted to {rig.limb}: {keypoints.Length} keypoints, pivot={hingeLocalPivot}, " +
+                  $"axis={hingeLocalAxis}, hinge=[{hingeMinAngle:F1},{hingeMaxAngle:F1}], len={physicalForearmLengthM:F3} m");
+    }
+
+    private void OnEnable() { LimbRigManager.LimbChanged += OnLimbChanged; }
+    private void OnDisable() { LimbRigManager.LimbChanged -= OnLimbChanged; }
+
+    private LimbRig _appliedRig;
+
+    private void OnLimbChanged(Limb limb) => RetargetTo(LimbRigManager.ActiveRigOrNull);
+
+    /// <summary>
+    /// Idempotent per rig: optimiser first, then solver geometry. Other subscribers (the detector)
+    /// call this before reading solver geometry so event order does not matter. The first call
+    /// (arm at startup) is skipped because the scene is already authored for the arm.
+    /// </summary>
+    public void RetargetTo(LimbRig rig)
+    {
+        if (rig == null || rig == _appliedRig) return;
+        bool first = _appliedRig == null;
+        _appliedRig = rig;
+        if (first && rig.limb == Limb.Arm) return;
+        var opt = FindFirstObjectByType<SplatPoseOptimizer>();
+        if (opt != null) opt.Retarget(rig);
+        ApplyRigGeometry(rig);
     }
 
     public void ResetOffsets()

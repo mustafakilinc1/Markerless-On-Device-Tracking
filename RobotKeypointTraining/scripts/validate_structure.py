@@ -52,8 +52,8 @@ def main() -> None:
     boilerplate = (
         "set -euo pipefail",
         "export PYTHONUNBUFFERED=1",
-        "#SBATCH --partition=<GPU_PARTITION>",
-        "#SBATCH --account=<SLURM_ACCOUNT>",
+        "#SBATCH --partition=<gpu-partition>",
+        "#SBATCH --account=<account>",
         "module load python/3.11.11",
     )
     for name in ("train.sbatch", "finetune.sbatch", "evaluate.sbatch"):
